@@ -668,20 +668,9 @@
         if (t[0] < R.x0 - 25 || t[0] > R.x1 + 25 || t[1] < R.y0 - 25 || t[1] > R.y1 + 25) return;  // tip off-panel
         items.push({ co: co, t: t });
       });
-      var midx = (R.x0 + R.x1) / 2, Lc = [], Rc = [], coOut = [];
-      items.sort(function (a, b) { return a.t[1] - b.t[1]; }).forEach(function (it) { (it.t[0] < midx ? Lc : Rc).push(it); });
-      function place(list, side) {
-        list.sort(function (a, b) { return a.t[1] - b.t[1]; });
-        var prevB = R.y0 + 14;
-        list.forEach(function (it) {
-          var sz = coBoxSize(it.co), bx = side === 'L' ? (R.x0 + 4) : (R.x1 - 4 - sz.w);
-          var by = Math.max(prevB, it.t[1] - sz.h / 2);
-          if (by + sz.h > R.y1 - 6) return;
-          coOut.push(calloutSVG(it.co, it.t, [bx, by], false, false));
-          prevB = by + sz.h + 4;
-        });
-      }
-      place(Lc, 'L'); place(Rc, 'R');
+      var fanItems = items.map(function (it) { return { tx: it.t[0], ty: it.t[1], text: it.co.text, co: it.co, t: it.t }; }), coOut = [];
+      var innerR = { x0: R.x0 + 2, y0: R.y0 + 16, x1: R.x1 - 2, y1: R.y1 - 10 };
+      fanCallouts(fanItems, innerR, function (fi) { coOut.push(calloutSVG(fi.co, fi.t, [fi.bx, fi.by], false, false)); });
       if (coOut.length) e.push('<g clip-path="url(#' + cid + ')">' + coOut.join('') + '</g>');
     }
   }
@@ -1216,20 +1205,40 @@
     if (!S.selId || !S.callouts.length) return;
     var proj = planProjFns(); if (!proj) return;
     S.callouts.forEach(function (c) { ensureCoGeo(c, proj); var t = proj.fwd(c.lat, c.lng); c.tx = t[0]; c.ty = t[1]; });
-    var mid = (PWIN.x0 + PWIN.x1) / 2, L = [], R = [];
-    S.callouts.forEach(function (c) { (c.tx < mid ? L : R).push(c); });
-    function col(list, side) {
-      list.sort(function (a, b) { return a.ty - b.ty; });
-      var prevBottom = PWIN.y0 + 4;
-      list.forEach(function (c) {
-        var sz = coBoxSize(c), bx = side === 'L' ? (PWIN.x0 + 8) : (PWIN.x1 - 8 - sz.w);
-        var by = Math.min(PWIN.y1 - 4 - sz.h, Math.max(prevBottom, c.ty - sz.h / 2));   // beside its tip, no overlap
-        c.bx = bx; c.by = by; var b = proj.inv(bx, by); c.blat = b[0]; c.blng = b[1];
-        prevBottom = by + sz.h + 4;
+    fanCallouts(S.callouts, PWIN, function (c) { var b = proj.inv(c.bx, c.by); c.blat = b[0]; c.blng = b[1]; });
+    drawCallouts(); saveCallouts();
+  }
+  // Fan callouts to the edges that suit the route's orientation: a WIDE (rotated-horizontal) route
+  // gets top/bottom rows; a TALL route gets left/right columns. Boxes track their tip, no overlap.
+  // R = window rect; each item needs .tx/.ty (tip) + coBoxSize; onPlace(item) records the final box.
+  function fanCallouts(items, R, onPlace) {
+    if (!items.length) return;
+    var txs = items.map(function (c) { return c.tx; }), tys = items.map(function (c) { return c.ty; });
+    var wide = (Math.max.apply(null, txs) - Math.min.apply(null, txs)) >= (Math.max.apply(null, tys) - Math.min.apply(null, tys));
+    if (wide) {
+      var midY = (R.y0 + R.y1) / 2, T = [], B = [];
+      items.forEach(function (c) { (c.ty <= midY ? T : B).push(c); });
+      [[T, true], [B, false]].forEach(function (grp) {
+        var list = grp[0]; list.sort(function (a, b) { return a.tx - b.tx; });
+        var prevR = R.x0 + 4;
+        list.forEach(function (c) {
+          var sz = coBoxSize(c), bx = Math.min(R.x1 - 4 - sz.w, Math.max(prevR, c.tx - sz.w / 2));
+          c.bx = bx; c.by = grp[1] ? (R.y0 + 6) : (R.y1 - 6 - sz.h); onPlace(c); prevR = bx + sz.w + 5;
+        });
+      });
+    } else {
+      var midX = (R.x0 + R.x1) / 2, L = [], Rr = [];
+      items.forEach(function (c) { (c.tx < midX ? L : Rr).push(c); });
+      [[L, true], [Rr, false]].forEach(function (grp) {
+        var list = grp[0]; list.sort(function (a, b) { return a.ty - b.ty; });
+        var prevB = R.y0 + 4;
+        list.forEach(function (c) {
+          var sz = coBoxSize(c), bx = grp[1] ? (R.x0 + 6) : (R.x1 - 6 - sz.w);
+          var by = Math.min(R.y1 - 4 - sz.h, Math.max(prevB, c.ty - sz.h / 2));
+          c.bx = bx; c.by = by; onPlace(c); prevB = by + sz.h + 4;
+        });
       });
     }
-    col(L, 'L'); col(R, 'R');
-    drawCallouts(); saveCallouts();
   }
   function initCallouts() {
     var add = $('pl-co-add'); if (add) add.addEventListener('click', enterAddCallout);
