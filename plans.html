@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RoadWalk2 — Plans</title>
+<link rel="stylesheet" href="lib/leaflet.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root{ --blue:#16315E; --ink:#1A1D22; --paper:#FBFAF6; --rule:#DDD7C8; --mute:#9BA0A8; }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;font-family:"IBM Plex Sans",system-ui,sans-serif;color:var(--ink);background:#EEF0F2}
+  /* header — matches the inspection app's dark-blue bar */
+  .hdr{display:flex;align-items:center;gap:14px;background:var(--blue);color:#fff;padding:0 16px;height:54px;flex:0 0 auto}
+  .hdr .brand{font-weight:800;letter-spacing:.3px}
+  .hdr .brand small{font-weight:400;opacity:.75;margin-left:8px}
+  .hdr .crumb{font:600 12px "IBM Plex Mono",monospace;opacity:.85;margin-left:6px}
+  .hdr .sp{flex:1 1 auto}
+  .hdr a.back,.hdr button{font:600 12px "IBM Plex Sans";color:#fff;background:rgba(255,255,255,.12);border:0;border-radius:7px;padding:7px 12px;cursor:pointer;text-decoration:none}
+  .hdr a.back:hover,.hdr button:hover{background:rgba(255,255,255,.22)}
+  .hdr .pl-print{background:#2E86DE}
+  /* body layout */
+  .wrap{display:flex;height:calc(100% - 54px)}
+  .nav{width:290px;flex:0 0 auto;background:var(--paper);border-right:1px solid var(--rule);overflow:auto}
+  .nav .park{font:700 13px "IBM Plex Mono",monospace;color:var(--blue);padding:10px 12px;border-bottom:2px solid var(--rule);position:sticky;top:0;background:var(--paper)}
+  .pl-group{font:700 10.5px "IBM Plex Mono",monospace;letter-spacing:.06em;color:var(--mute);padding:10px 12px 4px}
+  .pl-row{display:flex;align-items:center;gap:7px;padding:5px 12px;cursor:pointer;border-left:3px solid transparent}
+  .pl-row:hover{background:#fff}
+  .pl-row.sel{background:#fff;border-left-color:#2E86DE}
+  .pl-ident{font:600 12px "IBM Plex Mono",monospace;color:var(--blue);flex:0 0 auto}
+  .pl-name{font-size:11px;color:#5b6673;flex:1 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .pl-ph{font:600 10.5px "IBM Plex Mono",monospace;color:#C0392B;flex:0 0 auto}
+  .pl-ck{flex:0 0 auto;margin:0}
+  .pl-empty{padding:22px 16px;color:#5b6673;font-size:13px;line-height:1.5}
+  /* main: live map on top, sheet preview below */
+  .main{flex:1 1 auto;display:flex;flex-direction:column;min-width:0}
+  .toolbar{display:flex;align-items:center;gap:12px;padding:7px 12px;background:#fff;border-bottom:1px solid var(--rule);font-size:12px}
+  .toolbar label{display:flex;align-items:center;gap:6px;color:#5b6673}
+  .toolbar select,.toolbar input[type=range]{font:inherit}
+  #pl-map{flex:1 1 55%;min-height:180px}
+  .sheetwrap{flex:1 1 45%;background:#5b6673;overflow:auto;display:flex;align-items:flex-start;justify-content:center;padding:16px}
+  #pl-sheet{width:min(100%,1100px);height:auto;background:#fff;box-shadow:0 3px 14px rgba(0,0,0,.35)}
+  .sheet-hdr{font:700 10.5px "IBM Plex Mono",monospace;letter-spacing:.06em;color:#fff;opacity:.85;align-self:center;margin-right:10px}
+</style>
+</head>
+<body>
+  <div class="hdr">
+    <span class="brand">AECOM <small>Delivering a better world</small></span>
+    <span class="crumb">RoadWalk2 · PLANS</span>
+    <span class="crumb">— <span id="pl-park">loading…</span></span>
+    <span class="sp"></span>
+    <button class="pl-print" id="pl-print" title="Print the current 11×17 sheet">🖨 Print sheet</button>
+    <a class="back" href="index.html" title="Back to the inspection app">← RoadWalk2</a>
+  </div>
+
+  <div class="wrap">
+    <aside class="nav">
+      <div id="pl-nav"><div class="pl-empty">loading…</div></div>
+    </aside>
+
+    <section class="main">
+      <div class="toolbar">
+        <label>Base
+          <select id="pl-base">
+            <option value="esri">Esri Aerial</option>
+            <option value="osm">OSM Street</option>
+          </select>
+        </label>
+        <label>Opacity
+          <input type="range" id="pl-opacity" min="0" max="1" step="0.05" value="1" style="width:120px">
+        </label>
+        <span style="flex:1 1 auto"></span>
+        <span class="sheet-hdr" style="color:#5b6673;opacity:1">11×17 sheet preview ↓</span>
+      </div>
+      <div id="pl-map"></div>
+      <div class="sheetwrap">
+        <svg id="pl-sheet" viewBox="0 0 1224 792" xmlns="http://www.w3.org/2000/svg"></svg>
+      </div>
+    </section>
+  </div>
+
+  <script src="lib/leaflet.js"></script>
+  <script src="modules/plans.js?v=1"></script>
+</body>
+</html>
