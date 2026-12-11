@@ -488,21 +488,33 @@
     return out.join('');
   }
   // Fit a route into a rect; scOverride/centerOverride apply per-panel zoom/pan.
-  function projectFit(lls, inX0, inY0, inX1, inY1, scOverride, centerOverride) {
+  function projectFit(lls, inX0, inY0, inX1, inY1, scOverride, centerOverride, rotDeg) {
     var lat0 = lls.reduce(function (a, p) { return a + p[0]; }, 0) / lls.length;
     var kx = Math.cos(lat0 * Math.PI / 180) || 1;
     var pts = lls.map(function (p) { return [p[1] * FT_PER_DEG * kx, p[0] * FT_PER_DEG]; });
     var xs = pts.map(function (p) { return p[0]; }), ys = pts.map(function (p) { return p[1]; });
     var minX = Math.min.apply(null, xs), maxX = Math.max.apply(null, xs), minY = Math.min.apply(null, ys), maxY = Math.max.apply(null, ys);
     var iw = inX1 - inX0, ih = inY1 - inY0;
-    var autoSc = planScale(Math.max(((maxX - minX) || 1) / iw, ((maxY - minY) || 1) / ih) * 72 / 0.9);
-    var sc = scOverride || autoSc, ppf = 72 / sc;
     var cxf = centerOverride ? centerOverride[0] : (minX + maxX) / 2;
     var cyf = centerOverride ? centerOverride[1] : (minY + maxY) / 2;
+    // fit the ROTATED bbox so a turned route/panel fills its window
+    var rr = (rotDeg || 0) * Math.PI / 180, rbx = [], rby = [];
+    pts.forEach(function (p) { var ox = p[0] - cxf, oy = -(p[1] - cyf); rbx.push(ox * Math.cos(rr) - oy * Math.sin(rr)); rby.push(ox * Math.sin(rr) + oy * Math.cos(rr)); });
+    var Wr = (Math.max.apply(null, rbx) - Math.min.apply(null, rbx)) || 1, Hr = (Math.max.apply(null, rby) - Math.min.apply(null, rby)) || 1;
+    var autoSc = planScale(Math.max(Wr / iw, Hr / ih) * 72 / 0.9);
+    var sc = scOverride || autoSc, ppf = 72 / sc;
     var mx = (inX0 + inX1) / 2, my = (inY0 + inY1) / 2;
-    return { kx: kx, ppf: ppf, sc: sc, autoSc: autoSc, cxf: cxf, cyf: cyf, mx: mx, my: my,
+    return { kx: kx, ppf: ppf, sc: sc, autoSc: autoSc, cxf: cxf, cyf: cyf, mx: mx, my: my, rot: (rotDeg || 0),
       centroid: [(minX + maxX) / 2, (minY + maxY) / 2],
       sheetPts: pts.map(function (p) { return [mx + (p[0] - cxf) * ppf, my - (p[1] - cyf) * ppf]; }) };
+  }
+  // Auto-rotation for a lat/lng polyline (principal axis -> horizontal).
+  function autoRotLL(lls) {
+    if (lls.length < 2) return 0;
+    var lat0 = lls.reduce(function (a, p) { return a + p[0]; }, 0) / lls.length, kx = Math.cos(lat0 * Math.PI / 180) || 1;
+    var pts = lls.map(function (p) { return [p[1] * FT_PER_DEG * kx, p[0] * FT_PER_DEG]; });
+    var cxf = pts.reduce(function (a, p) { return a + p[0]; }, 0) / pts.length, cyf = pts.reduce(function (a, p) { return a + p[1]; }, 0) / pts.length;
+    return autoRotFill(pts, cxf, cyf);
   }
   var EFL_SCALES = [5, 10, 20, 30, 40, 50, 60, 100, 200, 300, 400, 500, 600, 800, 1000, 1500, 2000];
   function panelObj(p) { return (typeof p === 'string') ? { routeId: p, view: null } : (p || null); }
@@ -532,11 +544,13 @@
     e.push(svT((R.x0 + R.x1) / 2, R.y0 + 12, route + (rname ? ('  ' + rname) : '') + staLabel, 8, 'middle', true));
     if (!lls.length) { e.push(svT((R.x0 + R.x1) / 2, (R.y0 + R.y1) / 2, 'No geometry', 8, 'middle')); return; }
     var inX0 = R.x0 + 6, inY0 = R.y0 + 18, inX1 = R.x1 - 6, inY1 = R.y1 - 24;
-    var fit = projectFit(lls, inX0, inY0, inX1, inY1, view.sc, view.center);
-    var rot = view.rot || 0, mx = fit.mx, my = fit.my;
+    var rot = (view.rot != null) ? view.rot : (isArea(s) ? 0 : autoRotLL(lls));
+    var fit = projectFit(lls, inX0, inY0, inX1, inY1, view.sc, view.center, rot);
+    var mx = fit.mx, my = fit.my;
     pobj._fit = fit;                                            // stash for pan math
     var sp = fit.sheetPts.map(function (q) { return q[0].toFixed(1) + ',' + q[1].toFixed(1); }).join(' ');
-    var f = rot ? 1.5 : 1, aw0 = (inX1 - inX0) * f, ah0 = (inY1 - inY0) * f;   // expand aerial so rotation doesn't reveal gaps
+    var rrp = rot * Math.PI / 180, cap = Math.abs(Math.cos(rrp)), sap = Math.abs(Math.sin(rrp));  // size aerial to cover the rotated panel
+    var aw0 = ((inX1 - inX0) * cap + (inY1 - inY0) * sap) * 1.06, ah0 = ((inX1 - inX0) * sap + (inY1 - inY0) * cap) * 1.06;
     var aer = aerialTag({ kx: fit.kx, ppf: fit.ppf, cxf: fit.cxf, cyf: fit.cyf }, mx - aw0 / 2, my - ah0 / 2, aw0, ah0);
     var shape;
     if (isArea(s)) shape = '<polygon points="' + sp + '" fill="#8aa0b533" stroke="#000" stroke-width="1.2"/>';
@@ -664,8 +678,8 @@
     var center = v.center || (fit ? [fit.cxf, fit.cyf] : null), step = fit ? (72 / fit.ppf) * 1.2 : 50;
     if (a === 'zin') { v.sc = EFL_SCALES[Math.max(0, i - 1)]; v.center = center; }
     else if (a === 'zout') { v.sc = EFL_SCALES[Math.min(EFL_SCALES.length - 1, i + 1)]; v.center = center; }
-    else if (a === 'rl') { v.rot = (v.rot || 0) - 15; }
-    else if (a === 'rr') { v.rot = (v.rot || 0) + 15; }
+    else if (a === 'rl') { v.rot = ((v.rot != null) ? v.rot : (fit ? fit.rot : 0)) - 15; }
+    else if (a === 'rr') { v.rot = ((v.rot != null) ? v.rot : (fit ? fit.rot : 0)) + 15; }
     else if (a === 'pl') { v.sc = v.sc || fit.autoSc; v.center = [center[0] - step, center[1]]; }
     else if (a === 'pr') { v.sc = v.sc || fit.autoSc; v.center = [center[0] + step, center[1]]; }
     else if (a === 'pu') { v.sc = v.sc || fit.autoSc; v.center = [center[0], center[1] + step]; }
