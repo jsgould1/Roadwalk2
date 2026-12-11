@@ -100,7 +100,8 @@
 
   // ---- state ----------------------------------------------------------------
   var S = { park: '', sections: [], counts: {}, selId: null, map: null,
-            baseLayer: null, geoLayer: null, c6: {}, c7: {}, widthExag: 3, widthSrc: '' };
+            baseLayer: null, geoLayer: null, c6: {}, c7: {}, widthExag: 3, widthSrc: '',
+            ftrPark: '', ftrFiles: [] };
 
   function $(id) { return document.getElementById(id); }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
@@ -140,6 +141,9 @@
 
       // Cycle 7 widths (preferred) load after; refresh the open sheet when ready.
       var parkCode = (bundle.park || (S.sections[0] && identOf(S.sections[0]).split('-')[0]) || '').trim();
+      // FTR library for this park (reference/QC pane).
+      S.ftrPark = parkCode;
+      readFTR(parkCode).then(function (files) { S.ftrFiles = files || []; renderFTRPane(0); });
       readC7(parkCode).then(function (c7) {
         S.c7 = indexByRoute(c7);
         if (S.selId) { var s = S.sections.find(function (x) { return x.id === S.selId; }); if (s) renderSheet(s); }
@@ -299,8 +303,9 @@
     return Math.ceil(v / 1000) * 1000;
   }
   var FT_PER_DEG = 364000;   // ~ft per degree latitude (plan-preview projection)
-  // Plan drawing window (left half, inside the frame, above the title strip).
-  var PWIN = { x0: 70, y0: 92, x1: 596, y1: 660 };
+  // Plan drawing window (most of the sheet width; a legend column sits to the
+  // right). The FTR figure is NOT printed — it's a QC/reference pane in the UI.
+  var PWIN = { x0: 60, y0: 92, x1: 884, y1: 688 };
 
   function renderSheet(s) {
     var svg = $('pl-sheet'); if (!svg) return;
@@ -344,14 +349,15 @@
     // left-edge rotated stamp
     e.push(svT(48, 766, 'RoadWalk2 Plans   ' + new Date().toLocaleDateString(), 4.6, 'start', false, -90));
 
-    // --- plan / figure split ---
-    e.push(svL(606, 56, 606, 690, 0.36));
-    e.push(svT(323, 70, 'PLAN' + (route ? (' — ' + route + (rname ? ('   ' + rname) : '')) : ''), 9, 'middle', true));
-    e.push(svT(889, 70, 'FIELD ASSESSMENT FIGURE', 9, 'middle', true));
-    // FTR figure placeholder (right half)
-    e.push('<rect x="616" y="84" width="551" height="560" fill="#fafafa" stroke="#c7ccd2" stroke-width="0.5"/>');
-    e.push(svT(891, 360, 'Upload the route’s FTR figure', 9, 'middle'));
-    e.push(svT(891, 374, '(Field Trip Report, Appendix C)', 7.5, 'middle'));
+    // --- plan heading + legend column (the FTR figure is a UI reference pane,
+    //     NOT printed; the printed sheet is plan + legend) ---
+    e.push(svL(884, 56, 884, 690, 0.36));                    // plan | legend divider
+    e.push(svT(472, 70, 'PLAN' + (route ? (' — ' + route + (rname ? ('   ' + rname) : '')) : ''), 9, 'middle', true));
+    e.push('<rect x="894" y="84" width="274" height="606" fill="#fff" stroke="#c7ccd2" stroke-width="0.5"/>');
+    e.push(svT(1031, 99, 'LEGEND', 9, 'middle', true));
+    e.push(svL(930, 104, 1132, 104, 0.4));
+    e.push(svT(1031, 372, '(numbered callouts will', 7, 'middle'));
+    e.push(svT(1031, 384, 'populate here)', 7, 'middle'));
 
     // --- plan geometry (metric, real scale) ---
     if (s) {
@@ -398,7 +404,7 @@
         clip.push('</g>');
         e.push(clip.join(''));
         // north arrow (top-right of plan window)
-        var nx = 575, ny = 118;
+        var nx = 862, ny = 118;
         e.push('<polygon points="' + nx + ',' + (ny - 24) + ' ' + (nx - 6) + ',' + ny + ' ' + nx + ',' + (ny - 6) + '" fill="#000"/>' +
                '<polygon points="' + nx + ',' + (ny - 24) + ' ' + (nx + 6) + ',' + ny + ' ' + nx + ',' + (ny - 6) + '" fill="none" stroke="#000" stroke-width="0.6"/>');
         e.push(svT(nx, ny - 28, 'N', 9, 'middle', true));
@@ -413,13 +419,109 @@
           'PAVEMENT WIDTH: RIP ' + (S.widthSrc === 'C7' ? 'CYCLE 7' : 'CYCLE 6') + ' @ 0.02 MI' +
           (S.widthExag !== 1 ? '   (WIDTH ×' + S.widthExag + ', SCHEMATIC)' : ''), 5, 'middle'));
       } else {
-        e.push(svT(323, 360, 'No geometry for this route.', 10, 'middle'));
+        e.push(svT(472, 360, 'No geometry for this route.', 10, 'middle'));
       }
     } else {
-      e.push(svT(323, 360, 'Select a route from the list.', 10, 'middle'));
+      e.push(svT(472, 360, 'Select a route from the list.', 10, 'middle'));
     }
 
     svg.innerHTML = e.join('');
+  }
+
+  // ---- FTR library (per-park PDF store; reference/QC pane, NOT printed) ------
+  var FTR_DB = 'roadwalk2_plans', FTR_STORE = 'ftr', _ftrURL = null;
+  function ftrDB() {
+    return new Promise(function (res, rej) {
+      var rq = indexedDB.open(FTR_DB, 1);
+      rq.onupgradeneeded = function () { if (!rq.result.objectStoreNames.contains(FTR_STORE)) rq.result.createObjectStore(FTR_STORE, { keyPath: 'id' }); };
+      rq.onsuccess = function () { res(rq.result); };
+      rq.onerror = function () { rej(rq.error); };
+    });
+  }
+  function readFTR(park) {
+    if (!park) return Promise.resolve([]);
+    return ftrDB().then(function (db) {
+      return new Promise(function (res) {
+        var rq = db.transaction(FTR_STORE, 'readonly').objectStore(FTR_STORE).get(park);
+        rq.onsuccess = function () { res((rq.result && rq.result.files) || []); };
+        rq.onerror = function () { res([]); };
+      });
+    }).catch(function () { return []; });
+  }
+  function saveFTR(park, files) {
+    return ftrDB().then(function (db) {
+      return new Promise(function (res, rej) {
+        var tx = db.transaction(FTR_STORE, 'readwrite');
+        tx.objectStore(FTR_STORE).put({ id: park, park: park, files: files });
+        tx.oncomplete = res; tx.onerror = function () { rej(tx.error); };
+      });
+    });
+  }
+  function initFTR() {
+    var up = $('pl-ftr-up'), inp = $('pl-ftr-file'), sel = $('pl-ftr-sel');
+    if (up && inp) up.addEventListener('click', function () { inp.click(); });
+    if (inp) inp.addEventListener('change', function () {
+      var chosen = Array.prototype.slice.call(inp.files || []); inp.value = '';
+      if (!chosen.length) return;
+      Promise.all(chosen.map(function (f) {
+        return f.arrayBuffer().then(function (buf) {
+          return { name: f.name, blob: new Blob([buf], { type: f.type || 'application/pdf' }) };
+        });
+      })).then(function (added) {
+        added.forEach(function (x) {
+          var i = S.ftrFiles.findIndex(function (y) { return y.name === x.name; });
+          if (i >= 0) S.ftrFiles[i] = x; else S.ftrFiles.push(x);   // replace same-name
+        });
+        return saveFTR(S.ftrPark || S.park, S.ftrFiles);
+      }).then(function () { renderFTRPane(S.ftrFiles.length - 1); });
+    });
+    if (sel) sel.addEventListener('change', function () { showFTR(parseInt(sel.value, 10) || 0); });
+  }
+  function renderFTRPane(idx) {
+    var sel = $('pl-ftr-sel');
+    if (sel) {
+      sel.innerHTML = S.ftrFiles.map(function (f, i) { return '<option value="' + i + '">' + esc(f.name) + '</option>'; }).join('');
+      sel.style.display = S.ftrFiles.length ? '' : 'none';
+    }
+    showFTR(idx || 0);
+  }
+  function showFTR(idx) {
+    var view = $('pl-ftr-view'); if (!view) return;
+    if (_ftrURL) { try { URL.revokeObjectURL(_ftrURL); } catch (e) {} _ftrURL = null; }
+    var f = S.ftrFiles[idx];
+    if (!f) {
+      view.innerHTML = '<div class="ftr-empty">No Field Trip Report uploaded for this park yet.<br>Use <b>⬆ Upload FTR</b> to add the Appendix&nbsp;C PDF(s).</div>';
+      return;
+    }
+    _ftrURL = URL.createObjectURL(f.blob);
+    view.innerHTML = '<iframe src="' + _ftrURL + '#toolbar=1&navpanes=0" title="' + esc(f.name) + '"></iframe>';
+    var sel = $('pl-ftr-sel'); if (sel) sel.value = String(idx);
+  }
+
+  // ---- resizable panes (aerial | FTR  above the sheet) ----------------------
+  function mapResize() { if (S.map) setTimeout(function () { try { S.map.invalidateSize(); } catch (e) {} }, 0); }
+  function dragSplit(el, onMove, horiz) {
+    el.addEventListener('mousedown', function (e) {
+      e.preventDefault();
+      var start = horiz ? e.clientX : e.clientY;
+      function mv(ev) { var cur = horiz ? ev.clientX : ev.clientY; onMove(cur - start); start = cur; }
+      function up() { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); document.body.style.userSelect = ''; }
+      document.body.style.userSelect = 'none';
+      document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+    });
+  }
+  function initSplitters() {
+    var vs = $('pl-vsplit'), hs = $('pl-hsplit'), aerial = $('pl-aerial'), ftr = $('pl-ftr'), toprow = $('pl-toprow');
+    if (vs && aerial && ftr) dragSplit(vs, function (dx) {
+      var total = aerial.offsetWidth + ftr.offsetWidth;
+      var aw = Math.max(80, Math.min(total - 80, aerial.offsetWidth + dx));
+      aerial.style.flex = '0 0 ' + aw + 'px'; ftr.style.flex = '1 1 auto';
+      mapResize();
+    }, true);
+    if (hs && toprow) dragSplit(hs, function (dy) {
+      toprow.style.flex = '0 0 ' + Math.max(100, toprow.offsetHeight + dy) + 'px';
+      mapResize();
+    }, false);
   }
 
   // ---- print ----------------------------------------------------------------
@@ -439,6 +541,8 @@
   // ---- wire up --------------------------------------------------------------
   document.addEventListener('DOMContentLoaded', function () {
     var pb = $('pl-print'); if (pb) pb.addEventListener('click', printSheet);
+    initFTR();
+    initSplitters();
     init();
   });
 })();

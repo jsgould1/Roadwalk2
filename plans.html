@@ -11,7 +11,6 @@
   :root{ --blue:#16315E; --ink:#1A1D22; --paper:#FBFAF6; --rule:#DDD7C8; --mute:#9BA0A8; }
   *{box-sizing:border-box}
   html,body{margin:0;height:100%;font-family:"IBM Plex Sans",system-ui,sans-serif;color:var(--ink);background:#EEF0F2}
-  /* header — matches the inspection app's dark-blue bar */
   .hdr{display:flex;align-items:center;gap:14px;background:var(--blue);color:#fff;padding:0 16px;height:54px;flex:0 0 auto}
   .hdr .brand{font-weight:800;letter-spacing:.3px}
   .hdr .brand small{font-weight:400;opacity:.75;margin-left:8px}
@@ -20,10 +19,8 @@
   .hdr a.back,.hdr button{font:600 12px "IBM Plex Sans";color:#fff;background:rgba(255,255,255,.12);border:0;border-radius:7px;padding:7px 12px;cursor:pointer;text-decoration:none}
   .hdr a.back:hover,.hdr button:hover{background:rgba(255,255,255,.22)}
   .hdr .pl-print{background:#2E86DE}
-  /* body layout */
   .wrap{display:flex;height:calc(100% - 54px)}
   .nav{width:290px;flex:0 0 auto;background:var(--paper);border-right:1px solid var(--rule);overflow:auto}
-  .nav .park{font:700 13px "IBM Plex Mono",monospace;color:var(--blue);padding:10px 12px;border-bottom:2px solid var(--rule);position:sticky;top:0;background:var(--paper)}
   .pl-group{font:700 10.5px "IBM Plex Mono",monospace;letter-spacing:.06em;color:var(--mute);padding:10px 12px 4px}
   .pl-row{display:flex;align-items:center;gap:7px;padding:5px 12px;cursor:pointer;border-left:3px solid transparent}
   .pl-row:hover{background:#fff}
@@ -33,15 +30,29 @@
   .pl-ph{font:600 10.5px "IBM Plex Mono",monospace;color:#C0392B;flex:0 0 auto}
   .pl-ck{flex:0 0 auto;margin:0}
   .pl-empty{padding:22px 16px;color:#5b6673;font-size:13px;line-height:1.5}
-  /* main: live map on top, sheet preview below */
+  /* main: toolbar, top row (aerial | ftr), horizontal splitter, sheet below */
   .main{flex:1 1 auto;display:flex;flex-direction:column;min-width:0}
-  .toolbar{display:flex;align-items:center;gap:12px;padding:7px 12px;background:#fff;border-bottom:1px solid var(--rule);font-size:12px}
+  .toolbar{display:flex;align-items:center;gap:12px;padding:7px 12px;background:#fff;border-bottom:1px solid var(--rule);font-size:12px;flex:0 0 auto}
   .toolbar label{display:flex;align-items:center;gap:6px;color:#5b6673}
-  .toolbar select,.toolbar input[type=range]{font:inherit}
-  #pl-map{flex:1 1 55%;min-height:180px}
-  .sheetwrap{flex:1 1 45%;background:#5b6673;overflow:auto;display:flex;align-items:flex-start;justify-content:center;padding:16px}
-  #pl-sheet{width:min(100%,1100px);height:auto;background:#fff;box-shadow:0 3px 14px rgba(0,0,0,.35)}
-  .sheet-hdr{font:700 10.5px "IBM Plex Mono",monospace;letter-spacing:.06em;color:#fff;opacity:.85;align-self:center;margin-right:10px}
+  .toprow{display:flex;flex:0 0 46%;min-height:120px}
+  .pane{position:relative;overflow:hidden;min-width:60px}
+  #pl-aerial{flex:1 1 55%}
+  #pl-map{position:absolute;inset:0}
+  #pl-ftr{flex:1 1 45%;display:flex;flex-direction:column;background:#525a63}
+  .ftr-bar{display:flex;align-items:center;gap:8px;padding:5px 8px;background:#3a4047;color:#e7eaee;font:600 10.5px "IBM Plex Mono",monospace;flex:0 0 auto}
+  .ftr-bar .ftr-note{color:#b7bdc5;font-weight:500;flex:1 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ftr-bar select{font:600 11px "IBM Plex Sans";max-width:150px;padding:2px 4px;border-radius:5px;border:1px solid #6b727b;background:#fff;color:#1A1D22}
+  .ftr-bar button{font:600 11px "IBM Plex Sans";color:#fff;background:#2E86DE;border:0;border-radius:6px;padding:4px 9px;cursor:pointer}
+  .ftr-bar button:hover{background:#2374c6}
+  .ftr-view{flex:1 1 auto;position:relative;background:#6b727b}
+  .ftr-view iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:#fff}
+  .ftr-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;color:#dfe3e8;font-size:12px;padding:20px;line-height:1.5}
+  .vsplit{flex:0 0 6px;cursor:col-resize;background:var(--rule)}
+  .vsplit:hover{background:#2E86DE}
+  .hsplit{flex:0 0 6px;cursor:row-resize;background:var(--rule)}
+  .hsplit:hover{background:#2E86DE}
+  .sheetwrap{flex:1 1 auto;background:#5b6673;overflow:auto;display:flex;align-items:flex-start;justify-content:center;padding:16px}
+  #pl-sheet{width:min(100%,1180px);height:auto;background:#fff;box-shadow:0 3px 14px rgba(0,0,0,.35)}
 </style>
 </head>
 <body>
@@ -68,7 +79,7 @@
           </select>
         </label>
         <label>Opacity
-          <input type="range" id="pl-opacity" min="0" max="1" step="0.05" value="1" style="width:120px">
+          <input type="range" id="pl-opacity" min="0" max="1" step="0.05" value="1" style="width:110px">
         </label>
         <label title="Exaggerate the rendered pavement width so narrow routes read at plan scale (schematic)">Width&nbsp;&times;
           <select id="pl-wexag">
@@ -77,9 +88,29 @@
           </select>
         </label>
         <span style="flex:1 1 auto"></span>
-        <span class="sheet-hdr" style="color:#5b6673;opacity:1">11×17 sheet preview ↓</span>
       </div>
-      <div id="pl-map"></div>
+
+      <!-- TOP ROW: aerial (left) | FTR figure (right) -->
+      <div class="toprow" id="pl-toprow">
+        <div class="pane" id="pl-aerial"><div id="pl-map"></div></div>
+        <div class="vsplit" id="pl-vsplit" title="Drag to resize"></div>
+        <div class="pane" id="pl-ftr">
+          <div class="ftr-bar">
+            <span>FTR</span>
+            <select id="pl-ftr-sel" title="Uploaded Field Trip Reports for this park"></select>
+            <span class="ftr-note">reference / QC only — not printed</span>
+            <button id="pl-ftr-up" title="Upload Field Trip Report PDF(s) for this park">⬆ Upload FTR</button>
+            <input type="file" id="pl-ftr-file" accept="application/pdf,.pdf" multiple hidden>
+          </div>
+          <div class="ftr-view" id="pl-ftr-view">
+            <div class="ftr-empty">No Field Trip Report uploaded for this park yet.<br>Use <b>⬆ Upload FTR</b> to add the Appendix&nbsp;C PDF(s).</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hsplit" id="pl-hsplit" title="Drag to resize"></div>
+
+      <!-- BOTTOM: the 11×17 plan sheet (no FTR figure) -->
       <div class="sheetwrap">
         <svg id="pl-sheet" viewBox="0 0 1224 792" xmlns="http://www.w3.org/2000/svg"></svg>
       </div>
@@ -87,6 +118,6 @@
   </div>
 
   <script src="lib/leaflet.js"></script>
-  <script src="modules/plans.js?v=4"></script>
+  <script src="modules/plans.js?v=5"></script>
 </body>
 </html>
