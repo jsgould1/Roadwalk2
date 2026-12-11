@@ -290,6 +290,14 @@
     for (var i = 0; i < opts.length; i++) if (opts[i] >= v) return opts[i];
     return opts[opts.length - 1];
   }
+  // Standard scale when it fits; otherwise an overview scale (long routes get
+  // split across match-line sheets later — this just contains them for now).
+  function planScale(v) {
+    if (v <= 600) return niceScale(v);
+    var ov = [800, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 6000, 8000, 10000, 15000, 20000];
+    for (var i = 0; i < ov.length; i++) if (ov[i] >= v) return ov[i];
+    return Math.ceil(v / 1000) * 1000;
+  }
   var FT_PER_DEG = 364000;   // ~ft per degree latitude (plan-preview projection)
   // Plan drawing window (left half, inside the frame, above the title strip).
   var PWIN = { x0: 70, y0: 92, x1: 596, y1: 660 };
@@ -304,6 +312,8 @@
     // sheet body + outer frame (EFL: 50.6,21.7 -> 1173.4,770.3, w1.44)
     e.push('<rect x="0" y="0" width="1224" height="792" fill="#fff"/>');
     e.push('<rect x="50.6" y="21.7" width="1122.8" height="748.6" fill="none" stroke="#000" stroke-width="1.44"/>');
+    e.push('<defs><clipPath id="pl-planclip"><rect x="' + PWIN.x0 + '" y="' + PWIN.y0 +
+      '" width="' + (PWIN.x1 - PWIN.x0) + '" height="' + (PWIN.y1 - PWIN.y0) + '"/></clipPath></defs>');
 
     // --- title strip (bottom) ---
     e.push(svL(50.6, 698.3, 1173.4, 698.3, 0.96));
@@ -355,7 +365,9 @@
         var minY = Math.min.apply(null, ys), maxY = Math.max.apply(null, ys);
         var wft = (maxX - minX) || 1, hft = (maxY - minY) || 1;
         var pw = PWIN.x1 - PWIN.x0, ph = PWIN.y1 - PWIN.y0;
-        var sc = niceScale(Math.max(wft / pw, hft / ph) * 72 / 0.9);  // ft per inch
+        var raw = Math.max(wft / pw, hft / ph) * 72 / 0.9;            // needed ft per inch
+        var sc = planScale(raw);                                      // standard, or overview if huge
+        var overview = sc > 600;
         var ppf = 72 / sc;                                            // pt per ft
         var cxf = (minX + maxX) / 2, cyf = (minY + maxY) / 2;
         var mx = (PWIN.x0 + PWIN.x1) / 2, my = (PWIN.y0 + PWIN.y1) / 2;
@@ -363,17 +375,28 @@
         var sheetPts = pts.map(tf);
         var sp = sheetPts.map(function (q) { return q[0].toFixed(1) + ',' + q[1].toFixed(1); }).join(' ');
         S.widthSrc = '';
+        // Aerial + geometry live inside a clip so nothing spills past the border.
+        var clip = ['<g clip-path="url(#pl-planclip)">'];
+        // Georeferenced aerial behind the pavement (NC OneMap exportImage, 4326;
+        // returns empty outside NC — TN/KY get no raster until we add a source).
+        var lng0 = cxf / (FT_PER_DEG * kx), lat0d = cyf / FT_PER_DEG;
+        var dLng = (pw / 2 / ppf) / (FT_PER_DEG * kx), dLat = (ph / 2 / ppf) / FT_PER_DEG;
+        var aw = Math.min(1700, Math.round(pw * 2.4)), ah = Math.round(aw * ph / pw);
+        var abox = [(lng0 - dLng).toFixed(7), (lat0d - dLat).toFixed(7), (lng0 + dLng).toFixed(7), (lat0d + dLat).toFixed(7)].join(',');
+        var aURL = 'https://services.nconemap.gov/secure/rest/services/Imagery/Orthoimagery_Latest/ImageServer/exportImage'
+          + '?bbox=' + abox + '&bboxSR=4326&imageSR=4326&size=' + aw + ',' + ah + '&format=png&f=image';
+        clip.push('<image href="' + aURL + '" x="' + PWIN.x0 + '" y="' + PWIN.y0 + '" width="' + pw + '" height="' + ph + '" opacity="0.55" preserveAspectRatio="none"/>');
         if (isArea(s)) {
-          e.push('<polygon points="' + sp + '" fill="#8aa0b522" stroke="#000" stroke-width="1.4"/>');
+          clip.push('<polygon points="' + sp + '" fill="#8aa0b533" stroke="#000" stroke-width="1.4"/>');
         } else {
           var ws = widthSamples(route);
           S.widthSrc = ws.src;
-          if (ws.samples.length && sheetPts.length > 1) {
-            e.push(ribbon(sheetPts, ws.samples, ppf));     // varying pavement width (C7→C6)
-          } else {
-            e.push('<polyline points="' + sp + '" fill="none" stroke="#000" stroke-width="2"/>');
-          }
+          clip.push((ws.samples.length && sheetPts.length > 1)
+            ? ribbon(sheetPts, ws.samples, ppf)
+            : '<polyline points="' + sp + '" fill="none" stroke="#000" stroke-width="2"/>');
         }
+        clip.push('</g>');
+        e.push(clip.join(''));
         // north arrow (top-right of plan window)
         var nx = 575, ny = 118;
         e.push('<polygon points="' + nx + ',' + (ny - 24) + ' ' + (nx - 6) + ',' + ny + ' ' + nx + ',' + (ny - 6) + '" fill="#000"/>' +
@@ -385,7 +408,7 @@
           e.push('<rect x="' + (bx + seg * j) + '" y="' + by + '" width="' + seg + '" height="4" fill="' + (j % 2 ? 'none' : '#000') + '" stroke="#000" stroke-width="0.4"/>');
         }
         [0, 2, 4].forEach(function (j) { e.push(svT(bx + seg * j, by - 3, String(sc * j / 2), 6, 'middle')); });
-        e.push(svT(bx + 72, by + 12, 'SCALE IN FEET    1" = ' + sc + '\'  (11x17)', 6, 'middle'));
+        e.push(svT(bx + 72, by + 12, 'SCALE IN FEET    1" = ' + sc + '\'  (11x17)' + (overview ? '   (OVERVIEW)' : ''), 6, 'middle'));
         if (!isArea(s) && S.widthSrc) e.push(svT(bx + 72, by + 22,
           'PAVEMENT WIDTH: RIP ' + (S.widthSrc === 'C7' ? 'CYCLE 7' : 'CYCLE 6') + ' @ 0.02 MI' +
           (S.widthExag !== 1 ? '   (WIDTH ×' + S.widthExag + ', SCHEMATIC)' : ''), 5, 'middle'));
