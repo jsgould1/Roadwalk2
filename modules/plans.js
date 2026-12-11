@@ -57,10 +57,50 @@
       });
     }).catch(function () { return []; });
   }
+  // Cycle 6 0.02-mi segments: the RIP module's cache (roadwalk2_rip/rip/'active').
+  function readC6() {
+    return openDB('roadwalk2_rip').then(function (db) {
+      if (!db.objectStoreNames.contains('rip')) return [];
+      return new Promise(function (res) {
+        var rq = db.transaction('rip', 'readonly').objectStore('rip').get('active');
+        rq.onsuccess = function (e) { var r = e.target.result; res((r && r.segments) || []); };
+        rq.onerror   = function () { res([]); };
+      });
+    }).catch(function () { return []; });
+  }
+  // Cycle 7 0.02-mi segments: cached per park (roadwalk2_rip_c7/c7/<park>). Sparse
+  // — ongoing collection, so many parks/routes have none (then we use Cycle 6).
+  function readC7(park) {
+    return openDB('roadwalk2_rip_c7').then(function (db) {
+      if (!db.objectStoreNames.contains('c7')) return [];
+      return new Promise(function (res) {
+        var st = db.transaction('c7', 'readonly').objectStore('c7');
+        var rq = st.get(park);
+        rq.onsuccess = function (e) {
+          var r = e.target.result;
+          if (r && r.segs) return res(r.segs);
+          var all = st.getAll && st.getAll();        // fallback: the one cached park
+          if (!all) return res([]);
+          all.onsuccess = function (ev) { var a = ev.target.result || []; res((a[0] && a[0].segs) || []); };
+          all.onerror = function () { res([]); };
+        };
+        rq.onerror = function () { res([]); };
+      });
+    }).catch(function () { return []; });
+  }
+  function num(v) { var n = parseFloat(v); return isFinite(n) ? n : 0; }
+  function indexByRoute(segs) {
+    var m = {};
+    (segs || []).forEach(function (s) { var k = s.ROUTE_IDENT; if (k) (m[k] || (m[k] = [])).push(s); });
+    Object.keys(m).forEach(function (k) {
+      m[k].sort(function (a, b) { return (a.BEG_MP || 0) - (b.BEG_MP || 0); });
+    });
+    return m;
+  }
 
   // ---- state ----------------------------------------------------------------
   var S = { park: '', sections: [], counts: {}, selId: null, map: null,
-            baseLayer: null, geoLayer: null };
+            baseLayer: null, geoLayer: null, c6: {}, c7: {}, widthExag: 3, widthSrc: '' };
 
   function $(id) { return document.getElementById(id); }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
@@ -72,8 +112,8 @@
 
   // ---- bootstrap ------------------------------------------------------------
   function init() {
-    Promise.all([readBundle(), readPhotos()]).then(function (r) {
-      var bundle = r[0], photos = r[1] || [];
+    Promise.all([readBundle(), readPhotos(), readC6()]).then(function (r) {
+      var bundle = r[0], photos = r[1] || [], c6 = r[2] || [];
       if (!bundle || !Array.isArray(bundle.sections) || !bundle.sections.length) {
         $('pl-nav').innerHTML =
           '<div class="pl-empty">No park loaded.<br><br>Open <b>Roadwalk2</b>, load a park ' +
@@ -82,6 +122,7 @@
       }
       S.park = bundle.park || bundle.name || '';
       S.sections = bundle.sections.slice();
+      S.c6 = indexByRoute(c6);
 
       // Photo counts per ident: a photo's rip_route (roads) or rip_lot (lots).
       var c = {};
@@ -94,8 +135,15 @@
 
       $('pl-park').textContent = S.park || '(unnamed park)';
       initMap();
-      initSheetFrame();
+      renderSheet(null);
       renderNav();
+
+      // Cycle 7 widths (preferred) load after; refresh the open sheet when ready.
+      var parkCode = (bundle.park || (S.sections[0] && identOf(S.sections[0]).split('-')[0]) || '').trim();
+      readC7(parkCode).then(function (c7) {
+        S.c7 = indexByRoute(c7);
+        if (S.selId) { var s = S.sections.find(function (x) { return x.id === S.selId; }); if (s) renderSheet(s); }
+      });
     });
   }
 
@@ -150,7 +198,7 @@
       S.geoLayer.addTo(S.map);
       try { S.map.fitBounds(S.geoLayer.getBounds(), { padding: [30, 30], maxZoom: 19 }); } catch (e) {}
     }
-    drawSheet(s);
+    renderSheet(s);
   }
 
   // ---- live map (imagery reuse: Esri aerial + OSM + opacity) ----------------
@@ -163,6 +211,44 @@
     });
     var sel = $('pl-base');
     if (sel) sel.addEventListener('change', function () { setBase(sel.value); });
+    var we = $('pl-wexag');
+    if (we) { S.widthExag = parseFloat(we.value) || 1; we.addEventListener('change', function () {
+      S.widthExag = parseFloat(we.value) || 1;
+      if (S.selId) { var s = S.sections.find(function (x) { return x.id === S.selId; }); if (s) renderSheet(s); }
+    }); }
+  }
+
+  // Pavement width (ft) samples along a route, preferring Cycle 7 over Cycle 6.
+  // Total paved width per 0.02-mi segment = LANE_WIDTH x NO_LANES.
+  function widthSamples(route) {
+    var c7 = S.c7[route] || [];
+    var segs = c7.length ? c7 : (S.c6[route] || []);
+    var samples = segs.map(function (s) {
+      return { beg: num(s.BEG_MP), end: num(s.END_MP), w: num(s.LANE_WIDTH) * (num(s.NO_LANES) || 1) };
+    }).filter(function (x) { return x.w > 0; });
+    return { src: c7.length ? 'C7' : (samples.length ? 'C6' : ''), samples: samples };
+  }
+
+  // Build a varying-width pavement polygon from centerline sheet-points + width
+  // samples. `ppf` = points per foot; width is exaggerated by S.widthExag so a
+  // ~10 ft road reads at plan scale (schematic), with a floor so it never vanishes.
+  function ribbon(P, samples, ppf) {
+    var n = P.length, cum = [0], i;
+    for (i = 1; i < n; i++) cum[i] = cum[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]);
+    var total = cum[n - 1] || 1;
+    var begMp = samples[0].beg, span = (samples[samples.length - 1].end - begMp) || 1;
+    function wAt(mp) { var w = samples[0].w, j; for (j = 0; j < samples.length; j++) { if (mp >= samples[j].beg) w = samples[j].w; else break; } return w; }
+    var left = [], right = [];
+    for (i = 0; i < n; i++) {
+      var a = P[Math.max(0, i - 1)], b = P[Math.min(n - 1, i + 1)];
+      var dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1;
+      var nx = -dy / L, ny = dx / L;                                  // unit normal
+      var half = Math.max(1.4, (wAt(begMp + (cum[i] / total) * span) / 2) * S.widthExag * ppf);
+      left.push([(P[i][0] + nx * half).toFixed(1), (P[i][1] + ny * half).toFixed(1)]);
+      right.push([(P[i][0] - nx * half).toFixed(1), (P[i][1] - ny * half).toFixed(1)]);
+    }
+    var poly = left.concat(right.reverse()).map(function (q) { return q[0] + ',' + q[1]; }).join(' ');
+    return '<polygon points="' + poly + '" fill="#d9d9d9" stroke="#000" stroke-width="0.9"/>';
   }
   function setBase(kind) {
     if (S.baseLayer) { S.map.removeLayer(S.baseLayer); S.baseLayer = null; }
@@ -179,65 +265,138 @@
       opacity: op ? parseFloat(op.value) : 1 }).addTo(S.map);
   }
 
-  // ---- 11x17 sheet (paper space, ANSI B landscape = 1224 x 792 pt) ----------
-  var SHEET_W = 1224, SHEET_H = 792, MARGIN = 36;        // 0.5" border margin
-  var TB_W = 320, TB_H = 108;                            // title block (lower-right)
-
-  function initSheetFrame() {
-    var svg = $('pl-sheet');
-    // Border + inner frame + title block skeleton. Drawing region is the area
-    // left of / above the title block, inset by MARGIN.
-    var innerX = MARGIN, innerY = MARGIN,
-        innerW = SHEET_W - 2 * MARGIN, innerH = SHEET_H - 2 * MARGIN;
-    var tbX = SHEET_W - MARGIN - TB_W, tbY = SHEET_H - MARGIN - TB_H;
-    svg.setAttribute('viewBox', '0 0 ' + SHEET_W + ' ' + SHEET_H);
-    svg.innerHTML =
-      '<rect x="18" y="18" width="' + (SHEET_W - 36) + '" height="' + (SHEET_H - 36) + '" fill="#fff" stroke="#16315E" stroke-width="3"/>' +
-      '<rect x="' + innerX + '" y="' + innerY + '" width="' + innerW + '" height="' + innerH + '" fill="none" stroke="#16315E" stroke-width="1"/>' +
-      '<g id="pl-geom"></g>' +
-      // title block
-      '<g id="pl-tb">' +
-      '<rect x="' + tbX + '" y="' + tbY + '" width="' + TB_W + '" height="' + TB_H + '" fill="#fff" stroke="#16315E" stroke-width="1.5"/>' +
-      '<line x1="' + tbX + '" y1="' + (tbY + 34) + '" x2="' + (tbX + TB_W) + '" y2="' + (tbY + 34) + '" stroke="#16315E" stroke-width="0.75"/>' +
-      '<line x1="' + tbX + '" y1="' + (tbY + 72) + '" x2="' + (tbX + TB_W) + '" y2="' + (tbY + 72) + '" stroke="#16315E" stroke-width="0.75"/>' +
-      '<text x="' + (tbX + 10) + '" y="' + (tbY + 23) + '" font-family="Arial" font-weight="700" font-size="15" fill="#16315E">AECOM — NPS PAVEMENT PRESERVATION</text>' +
-      '<text id="tb-park"  x="' + (tbX + 10) + '" y="' + (tbY + 57) + '" font-family="Arial" font-weight="700" font-size="13" fill="#1A1D22">PARK</text>' +
-      '<text id="tb-route" x="' + (tbX + 10) + '" y="' + (tbY + 93) + '" font-family="Arial" font-weight="700" font-size="16" fill="#1A1D22">—</text>' +
-      '<text id="tb-date"  x="' + (tbX + TB_W - 10) + '" y="' + (tbY + 93) + '" text-anchor="end" font-family="Arial" font-size="11" fill="#5b6673"></text>' +
-      '</g>';
-    S._draw = { x: innerX + 8, y: innerY + 8, w: innerW - 16, h: innerH - TB_H - 24 };
+  // ---- 11x17 sheet — EXACT FHWA/EFL title block ------------------------------
+  // Geometry + text sizes extracted from the EFL progress set (all Times-Roman,
+  // 17x17 frame, same grid the CARL set used). viewBox is 1224x792 pt so the
+  // PDF coordinates map 1:1 into the SVG. Plan on the left half, FTR figure on
+  // the right, EFL title block across the bottom.
+  var EFLFONT = "'Times New Roman',Times,serif";
+  function svL(x0, y0, x1, y1, w) {
+    return '<line x1="' + x0 + '" y1="' + y0 + '" x2="' + x1 + '" y2="' + y1 +
+      '" stroke="#000" stroke-width="' + w + '"/>';
   }
+  function svT(x, y, t, sz, anc, bold, rot) {
+    return '<text x="' + x + '" y="' + y + '" font-family=' + '"' + EFLFONT + '"' +
+      ' font-size="' + sz + '"' + (anc ? ' text-anchor="' + anc + '"' : '') +
+      (bold ? ' font-weight="700"' : '') +
+      (rot ? ' transform="rotate(' + rot + ' ' + x + ' ' + y + ')"' : '') +
+      '>' + esc(t) + '</text>';
+  }
+  // Round a raw ft/in value up to a standard EFL engineering plan scale
+  // (FLH workspace scales.def: 1"=5,10,20,30,40,50,60,100,200,300,400'…).
+  // Beyond 600'/in a route should be split across match-line sheets.
+  function niceScale(v) {
+    var opts = [5, 10, 20, 30, 40, 50, 60, 100, 200, 300, 400, 500, 600];
+    for (var i = 0; i < opts.length; i++) if (opts[i] >= v) return opts[i];
+    return opts[opts.length - 1];
+  }
+  var FT_PER_DEG = 364000;   // ~ft per degree latitude (plan-preview projection)
+  // Plan drawing window (left half, inside the frame, above the title strip).
+  var PWIN = { x0: 70, y0: 92, x1: 596, y1: 660 };
 
-  function drawSheet(s) {
-    var g = $('pl-geom'); if (!g) return;
+  function renderSheet(s) {
+    var svg = $('pl-sheet'); if (!svg) return;
     var park = (S.park || '').toUpperCase();
-    var tbPark = $('tb-park'), tbRoute = $('tb-route'), tbDate = $('tb-date');
-    if (tbPark)  tbPark.textContent  = park || 'PARK';
-    if (tbRoute) tbRoute.textContent = (identOf(s) || s.name || '—') + (s.name ? ('   ' + s.name) : '');
-    if (tbDate)  tbDate.textContent  = new Date().toLocaleDateString();
+    var route = s ? (identOf(s) || '') : '';
+    var rname = s ? (s.name || '') : '';
+    var e = [];
 
-    // Fit the route's coords into the drawing region (equirectangular preview;
-    // real projected placement + aerial raster comes next iteration).
-    var lls = toLatLngs(s.alignment);
-    if (!lls.length) { g.innerHTML = '<text x="' + (S._draw.x) + '" y="' + (S._draw.y + 20) +
-      '" font-family="Arial" font-size="13" fill="#888">No geometry for this route.</text>'; return; }
-    var lat0 = lls.reduce(function (a, p) { return a + p[0]; }, 0) / lls.length;
-    var k = Math.cos(lat0 * Math.PI / 180) || 1;
-    var pts = lls.map(function (p) { return [p[1] * k, p[0]]; });   // [x=lng*k, y=lat]
-    var xs = pts.map(function (p) { return p[0]; }), ys = pts.map(function (p) { return p[1]; });
-    var minX = Math.min.apply(null, xs), maxX = Math.max.apply(null, xs);
-    var minY = Math.min.apply(null, ys), maxY = Math.max.apply(null, ys);
-    var bw = (maxX - minX) || 1e-6, bh = (maxY - minY) || 1e-6;
-    var d = S._draw, scale = Math.min(d.w / bw, d.h / bh) * 0.92;
-    var ox = d.x + (d.w - bw * scale) / 2, oy = d.y + (d.h - bh * scale) / 2;
-    var sp = pts.map(function (p) {
-      var X = ox + (p[0] - minX) * scale;
-      var Y = oy + (maxY - p[1]) * scale;              // flip y (screen space)
-      return X.toFixed(1) + ',' + Y.toFixed(1);
-    }).join(' ');
-    g.innerHTML = isArea(s)
-      ? '<polygon points="' + sp + '" fill="#2E86DE22" stroke="#16315E" stroke-width="1.5"/>'
-      : '<polyline points="' + sp + '" fill="none" stroke="#C0392B" stroke-width="2.25"/>';
+    // sheet body + outer frame (EFL: 50.6,21.7 -> 1173.4,770.3, w1.44)
+    e.push('<rect x="0" y="0" width="1224" height="792" fill="#fff"/>');
+    e.push('<rect x="50.6" y="21.7" width="1122.8" height="748.6" fill="none" stroke="#000" stroke-width="1.44"/>');
+
+    // --- title strip (bottom) ---
+    e.push(svL(50.6, 698.3, 1173.4, 698.3, 0.96));
+    e.push(svL(302.5, 698.3, 302.5, 770.3, 0.96));
+    e.push(svL(741.5, 698.3, 741.5, 770.3, 0.96));
+    e.push(svL(885.5, 698.3, 885.5, 770.3, 0.96));
+    // revisions table (left cell)
+    e.push(svL(68.6, 698.3, 68.6, 770.3, 0.48), svL(104.6, 698.3, 104.6, 770.3, 0.48), svL(122.6, 698.3, 122.6, 770.3, 0.48));
+    [722.6, 734.5, 746.5, 758.3].forEach(function (y) { e.push(svL(50.6, y, 302.5, y, 0.3)); });
+    e.push(svT(59.6, 708.5, 'NO.', 7, 'middle'), svT(86.6, 708.5, 'DATE', 6.2, 'middle'),
+           svT(113.6, 708.5, 'BY', 6.2, 'middle'), svT(212.5, 708.5, 'REVISIONS', 6.4, 'middle'));
+    // agency block (center 813.5)
+    e.push(svL(741.5, 734.5, 885.5, 734.5, 0.72));
+    e.push(svT(813.5, 712, 'U.S. DEPARTMENT OF TRANSPORTATION', 5.2, 'middle'),
+           svT(813.5, 719.3, 'FEDERAL HIGHWAY ADMINISTRATION', 5.2, 'middle'),
+           svT(813.5, 726.6, 'OFFICE OF FEDERAL LANDS HIGHWAY', 5.2, 'middle'));
+    // park + sheet-title cell (center 1029.5)
+    e.push(svT(1029.5, 712, park || 'PARK', 7.2, 'middle'));
+    e.push(svT(1029.5, 740, 'PAVEMENT PRESERVATION PLAN', 13.2, 'middle', true));
+    e.push(svT(1029.5, 753, rname ? (route + '   ' + rname) : (route || '—'), 8.5, 'middle'));
+    e.push(svT(1029.5, 765, 'SHEET ___ OF ___', 7, 'middle'));
+    // top-right project / sheet-number box (EFL exact)
+    e.push(svL(1029.4, 21.7, 1029.4, 50.5, 0.7), svL(1029.4, 36.1, 1173.4, 36.1, 0.48),
+           svL(1029.4, 50.5, 1173.4, 50.5, 0.84), svL(1144.6, 21.7, 1144.6, 50.5, 0.6));
+    e.push(svT(1087, 31, 'PROJECT', 5.3, 'middle'), svT(1159, 28, 'SHEET', 5.3, 'middle'),
+           svT(1159, 34.5, 'NUMBER', 5.1, 'middle'));
+    e.push(svT(1087, 46.5, 'XXXXXX', 7, 'middle'), svT(1159, 46, s ? 'D__' : '—', 5.6, 'middle'));
+    // left-edge rotated stamp
+    e.push(svT(48, 766, 'RoadWalk2 Plans   ' + new Date().toLocaleDateString(), 4.6, 'start', false, -90));
+
+    // --- plan / figure split ---
+    e.push(svL(606, 56, 606, 690, 0.36));
+    e.push(svT(323, 70, 'PLAN' + (route ? (' — ' + route + (rname ? ('   ' + rname) : '')) : ''), 9, 'middle', true));
+    e.push(svT(889, 70, 'FIELD ASSESSMENT FIGURE', 9, 'middle', true));
+    // FTR figure placeholder (right half)
+    e.push('<rect x="616" y="84" width="551" height="560" fill="#fafafa" stroke="#c7ccd2" stroke-width="0.5"/>');
+    e.push(svT(891, 360, 'Upload the route’s FTR figure', 9, 'middle'));
+    e.push(svT(891, 374, '(Field Trip Report, Appendix C)', 7.5, 'middle'));
+
+    // --- plan geometry (metric, real scale) ---
+    if (s) {
+      var lls = toLatLngs(s.alignment);
+      if (lls.length) {
+        var lat0 = lls.reduce(function (a, p) { return a + p[0]; }, 0) / lls.length;
+        var kx = Math.cos(lat0 * Math.PI / 180) || 1;
+        var pts = lls.map(function (p) { return [p[1] * FT_PER_DEG * kx, p[0] * FT_PER_DEG]; }); // ft
+        var xs = pts.map(function (p) { return p[0]; }), ys = pts.map(function (p) { return p[1]; });
+        var minX = Math.min.apply(null, xs), maxX = Math.max.apply(null, xs);
+        var minY = Math.min.apply(null, ys), maxY = Math.max.apply(null, ys);
+        var wft = (maxX - minX) || 1, hft = (maxY - minY) || 1;
+        var pw = PWIN.x1 - PWIN.x0, ph = PWIN.y1 - PWIN.y0;
+        var sc = niceScale(Math.max(wft / pw, hft / ph) * 72 / 0.9);  // ft per inch
+        var ppf = 72 / sc;                                            // pt per ft
+        var cxf = (minX + maxX) / 2, cyf = (minY + maxY) / 2;
+        var mx = (PWIN.x0 + PWIN.x1) / 2, my = (PWIN.y0 + PWIN.y1) / 2;
+        var tf = function (p) { return [mx + (p[0] - cxf) * ppf, my - (p[1] - cyf) * ppf]; };
+        var sheetPts = pts.map(tf);
+        var sp = sheetPts.map(function (q) { return q[0].toFixed(1) + ',' + q[1].toFixed(1); }).join(' ');
+        S.widthSrc = '';
+        if (isArea(s)) {
+          e.push('<polygon points="' + sp + '" fill="#8aa0b522" stroke="#000" stroke-width="1.4"/>');
+        } else {
+          var ws = widthSamples(route);
+          S.widthSrc = ws.src;
+          if (ws.samples.length && sheetPts.length > 1) {
+            e.push(ribbon(sheetPts, ws.samples, ppf));     // varying pavement width (C7→C6)
+          } else {
+            e.push('<polyline points="' + sp + '" fill="none" stroke="#000" stroke-width="2"/>');
+          }
+        }
+        // north arrow (top-right of plan window)
+        var nx = 575, ny = 118;
+        e.push('<polygon points="' + nx + ',' + (ny - 24) + ' ' + (nx - 6) + ',' + ny + ' ' + nx + ',' + (ny - 6) + '" fill="#000"/>' +
+               '<polygon points="' + nx + ',' + (ny - 24) + ' ' + (nx + 6) + ',' + ny + ' ' + nx + ',' + (ny - 6) + '" fill="none" stroke="#000" stroke-width="0.6"/>');
+        e.push(svT(nx, ny - 28, 'N', 9, 'middle', true));
+        // graphic scale bar (in the empty title-strip cell x302.5-741.5)
+        var bx = 325, by = 735, seg = 36;   // 4 segments of 0.5in; total 2in = 2*sc ft
+        for (var j = 0; j < 4; j++) {
+          e.push('<rect x="' + (bx + seg * j) + '" y="' + by + '" width="' + seg + '" height="4" fill="' + (j % 2 ? 'none' : '#000') + '" stroke="#000" stroke-width="0.4"/>');
+        }
+        [0, 2, 4].forEach(function (j) { e.push(svT(bx + seg * j, by - 3, String(sc * j / 2), 6, 'middle')); });
+        e.push(svT(bx + 72, by + 12, 'SCALE IN FEET    1" = ' + sc + '\'  (11x17)', 6, 'middle'));
+        if (!isArea(s) && S.widthSrc) e.push(svT(bx + 72, by + 22,
+          'PAVEMENT WIDTH: RIP ' + (S.widthSrc === 'C7' ? 'CYCLE 7' : 'CYCLE 6') + ' @ 0.02 MI' +
+          (S.widthExag !== 1 ? '   (WIDTH ×' + S.widthExag + ', SCHEMATIC)' : ''), 5, 'middle'));
+      } else {
+        e.push(svT(323, 360, 'No geometry for this route.', 10, 'middle'));
+      }
+    } else {
+      e.push(svT(323, 360, 'Select a route from the list.', 10, 'middle'));
+    }
+
+    svg.innerHTML = e.join('');
   }
 
   // ---- print ----------------------------------------------------------------
