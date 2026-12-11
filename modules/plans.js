@@ -823,11 +823,9 @@
           g.push((ws.samples.length && sheetPts.length > 1) ? ribbon(sheetPts, ws.samples, ppf) : '<polyline points="' + sp + '" fill="none" stroke="#000" stroke-width="2"/>');
           g.push(stationMarks(sheetPts, ppf, (s.mp_start || 0) * 5280));   // stations + intervals
         }
-        var __treats = {};
-        g.push(lineworkSVG(S.linework, fwdNU, S.callouts, ppf, __treats));    // treatment linework + wheel-stop dashes
+        g.push(lineworkSVG(S.linework, fwdNU, S.callouts, ppf));    // treatment linework + wheel-stop dashes (no legend; leaders only)
         g.push('</g></g>');
         e.push(g.join(''));
-        e.push(legendBox(__treats));                                          // upright legend (treatments present)
         // north arrow — turns with the map so it still points true north
         var nx = 1146, ny = 122;
         e.push('<g transform="rotate(' + rot + ' ' + nx + ' ' + ny + ')">' +
