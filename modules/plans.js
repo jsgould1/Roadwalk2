@@ -103,7 +103,8 @@
             baseLayer: null, geoLayer: null, c6: {}, c7: {}, widthExag: 1, widthSrc: '',
             ftrPark: '', ftrFiles: [],
             callouts: [], selCallout: null, addMode: false,
-            layout: '1', panels: [], activePanel: 0, stripN: 2, coCache: {} };
+            layout: '1', panels: [], activePanel: 0, stripN: 2, coCache: {},
+            planView: { rot: null, sc: null, center: null }, planProj: null };
 
   function $(id) { return document.getElementById(id); }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
@@ -285,6 +286,7 @@
       try { S.map.fitBounds(S.geoLayer.getBounds(), { padding: [30, 30], maxZoom: 19 }); } catch (e) {}
     }
     S.selCallout = null; closeCalloutEditor();
+    S.planView = { rot: null, sc: null, center: null };   // each route re-auto-rotates to fill
     readCallouts(S.ftrPark || S.park, identOf(s)).then(function (cos) { S.callouts = cos || []; renderSheet(s); });
   }
 
@@ -618,6 +620,7 @@
   }
   function _renderComposedNow() {
     var svg = $('pl-sheet'); if (!svg) return;
+    closePlanControls();
     var e = [];
     drawFrameTitle(e, (S.park || '').toUpperCase(), 'MULTIPLE ROUTES — SEE PLAN PANELS', true);
     var rects = panelRects(S.layout); S._rects = rects;
@@ -698,50 +701,52 @@
         var xs = pts.map(function (p) { return p[0]; }), ys = pts.map(function (p) { return p[1]; });
         var minX = Math.min.apply(null, xs), maxX = Math.max.apply(null, xs);
         var minY = Math.min.apply(null, ys), maxY = Math.max.apply(null, ys);
-        var wft = (maxX - minX) || 1, hft = (maxY - minY) || 1;
         var pw = PWIN.x1 - PWIN.x0, ph = PWIN.y1 - PWIN.y0;
-        var raw = Math.max(wft / pw, hft / ph) * 72 / 0.9;            // needed ft per inch
-        var sc = planScale(raw);                                      // standard, or overview if huge
-        var overview = sc > 600;
-        var ppf = 72 / sc;                                            // pt per ft
-        var cxf = (minX + maxX) / 2, cyf = (minY + maxY) / 2;
         var mx = (PWIN.x0 + PWIN.x1) / 2, my = (PWIN.y0 + PWIN.y1) / 2;
-        var tf = function (p) { return [mx + (p[0] - cxf) * ppf, my - (p[1] - cyf) * ppf]; };
+        var pv = S.planView || (S.planView = { rot: null, sc: null, center: null });
+        var cxf = pv.center ? pv.center[0] : (minX + maxX) / 2, cyf = pv.center ? pv.center[1] : (minY + maxY) / 2;
+        var rot = (pv.rot != null) ? pv.rot : (isArea(s) ? 0 : autoRotFill(pts, cxf, cyf));
+        // fit the ROTATED bbox so a turned route fills the sheet
+        var rr = rot * Math.PI / 180, rbx = [], rby = [];
+        pts.forEach(function (p) { var ox = p[0] - cxf, oy = -(p[1] - cyf);
+          rbx.push(ox * Math.cos(rr) - oy * Math.sin(rr)); rby.push(ox * Math.sin(rr) + oy * Math.cos(rr)); });
+        var Wr = (Math.max.apply(null, rbx) - Math.min.apply(null, rbx)) || 1, Hr = (Math.max.apply(null, rby) - Math.min.apply(null, rby)) || 1;
+        var sc = pv.sc || planScale(Math.max(Wr / pw, Hr / ph) * 72 / 0.9);
+        var overview = sc > 600, ppf = 72 / sc;
+        S.planProj = { kx: kx, ppf: ppf, cxf: cxf, cyf: cyf, mx: mx, my: my, rot: rot };
+        var tf = function (p) { return [mx + (p[0] - cxf) * ppf, my - (p[1] - cyf) * ppf]; };   // north-up
         var sheetPts = pts.map(tf);
         var sp = sheetPts.map(function (q) { return q[0].toFixed(1) + ',' + q[1].toFixed(1); }).join(' ');
         S.widthSrc = '';
-        // Aerial + geometry live inside a clip so nothing spills past the border.
-        var clip = ['<g clip-path="url(#pl-planclip)">'];
-        // Georeferenced aerial behind the pavement (NC OneMap exportImage, 4326;
-        // returns empty outside NC — TN/KY get no raster until we add a source).
+        // aerial (north-up) sized to exactly cover the rotated plan window (no corner gaps)
+        var ca = Math.abs(Math.cos(rr)), sa = Math.abs(Math.sin(rr));
+        var awg = (pw * ca + ph * sa) * 1.06, ahg = (pw * sa + ph * ca) * 1.06;
         var lng0 = cxf / (FT_PER_DEG * kx), lat0d = cyf / FT_PER_DEG;
-        var dLng = (pw / 2 / ppf) / (FT_PER_DEG * kx), dLat = (ph / 2 / ppf) / FT_PER_DEG;
-        // Image pixel aspect MUST equal the bbox's degree aspect (lat:lng scaled by kx=cos lat),
-        // or the ImageServer expands the bbox and the aerial drifts off the geometry.
-        var aw = Math.min(1700, Math.round(pw * 2.4)), ah = Math.max(1, Math.round(aw * (ph * kx) / pw));
+        var dLng = (awg / 2 / ppf) / (FT_PER_DEG * kx), dLat = (ahg / 2 / ppf) / FT_PER_DEG;
+        var aw = Math.min(1800, Math.round(awg * 2.0)), ah = Math.max(1, Math.round(aw * (ahg * kx) / awg));
         var abox = [(lng0 - dLng).toFixed(7), (lat0d - dLat).toFixed(7), (lng0 + dLng).toFixed(7), (lat0d + dLat).toFixed(7)].join(',');
         var aURL = 'https://services.nconemap.gov/secure/rest/services/Imagery/Orthoimagery_Latest/ImageServer/exportImage'
           + '?bbox=' + abox + '&bboxSR=4326&imageSR=4326&size=' + aw + ',' + ah + '&format=png&f=image';
-        clip.push('<image href="' + aURL + '" x="' + PWIN.x0 + '" y="' + PWIN.y0 + '" width="' + pw + '" height="' + ph + '" opacity="0.55" preserveAspectRatio="none"/>');
-        var fwd1 = function (lat, lng) { return [mx + (lng * FT_PER_DEG * kx - cxf) * ppf, my - (lat * FT_PER_DEG - cyf) * ppf]; };
-        clip.push(adjacentLinework(s.id, fwd1));             // adjacent roadway linework (context)
+        // aerial + geometry in ONE rotate group (north-up coords), clipped to the plan window
+        var g = ['<g clip-path="url(#pl-planclip)"><g transform="rotate(' + rot + ' ' + mx + ' ' + my + ')">'];
+        g.push('<image href="' + aURL + '" x="' + (mx - awg / 2).toFixed(1) + '" y="' + (my - ahg / 2).toFixed(1) + '" width="' + awg.toFixed(1) + '" height="' + ahg.toFixed(1) + '" opacity="0.55" preserveAspectRatio="none"/>');
+        var fwdNU = function (lat, lng) { return [mx + (lng * FT_PER_DEG * kx - cxf) * ppf, my - (lat * FT_PER_DEG - cyf) * ppf]; };
+        g.push(adjacentLinework(s.id, fwdNU));              // adjacent roadway linework (context)
         if (isArea(s)) {
-          clip.push('<polygon points="' + sp + '" fill="#8aa0b533" stroke="#000" stroke-width="1.4"/>');
+          g.push('<polygon points="' + sp + '" fill="#8aa0b533" stroke="#000" stroke-width="1.4"/>');
         } else {
-          var ws = widthSamples(route);
-          S.widthSrc = ws.src;
-          clip.push((ws.samples.length && sheetPts.length > 1)
-            ? ribbon(sheetPts, ws.samples, ppf)
-            : '<polyline points="' + sp + '" fill="none" stroke="#000" stroke-width="2"/>');
-          clip.push(stationMarks(sheetPts, ppf, (s.mp_start || 0) * 5280));   // stations + intervals
+          var ws = widthSamples(route); S.widthSrc = ws.src;
+          g.push((ws.samples.length && sheetPts.length > 1) ? ribbon(sheetPts, ws.samples, ppf) : '<polyline points="' + sp + '" fill="none" stroke="#000" stroke-width="2"/>');
+          g.push(stationMarks(sheetPts, ppf, (s.mp_start || 0) * 5280));   // stations + intervals
         }
-        clip.push('</g>');
-        e.push(clip.join(''));
-        // north arrow (top-right of plan window)
-        var nx = 1146, ny = 118;
-        e.push('<polygon points="' + nx + ',' + (ny - 24) + ' ' + (nx - 6) + ',' + ny + ' ' + nx + ',' + (ny - 6) + '" fill="#000"/>' +
-               '<polygon points="' + nx + ',' + (ny - 24) + ' ' + (nx + 6) + ',' + ny + ' ' + nx + ',' + (ny - 6) + '" fill="none" stroke="#000" stroke-width="0.6"/>');
-        e.push(svT(nx, ny - 28, 'N', 9, 'middle', true));
+        g.push('</g></g>');
+        e.push(g.join(''));
+        // north arrow — turns with the map so it still points true north
+        var nx = 1146, ny = 122;
+        e.push('<g transform="rotate(' + rot + ' ' + nx + ' ' + ny + ')">' +
+          '<polygon points="' + nx + ',' + (ny - 24) + ' ' + (nx - 6) + ',' + ny + ' ' + nx + ',' + (ny - 6) + '" fill="#000"/>' +
+          '<polygon points="' + nx + ',' + (ny - 24) + ' ' + (nx + 6) + ',' + ny + ' ' + nx + ',' + (ny - 6) + '" fill="none" stroke="#000" stroke-width="0.6"/>' +
+          '<text x="' + nx + '" y="' + (ny - 27) + '" font-family="' + EFLFONT + '" font-size="9" text-anchor="middle" font-weight="700">N</text></g>');
         // graphic scale bar (in the empty title-strip cell x302.5-741.5)
         var bx = 325, by = 735, seg = 36;   // 4 segments of 0.5in; total 2in = 2*sc ft
         for (var j = 0; j < 4; j++) {
@@ -771,6 +776,42 @@
     e.push('<g id="pl-colayer"></g>');     // callout layer (filled by drawCallouts)
     svg.innerHTML = e.join('');
     drawCallouts();
+    showPlanControls(!!(s && toLatLngs(s.alignment).length));
+  }
+  function closePlanControls() { var ed = document.getElementById('pl-plan-ctrl'); if (ed) ed.style.display = 'none'; }
+  // Floating control bar for the 1-up plan: rotate, true-north, zoom-to-extent (Leaflet-control look).
+  function showPlanControls(show) {
+    var ed = document.getElementById('pl-plan-ctrl');
+    if (!show || !S.planProj) { if (ed) ed.style.display = 'none'; return; }
+    if (!ed) {
+      ed = document.createElement('div'); ed.id = 'pl-plan-ctrl';
+      ed.style.cssText = 'position:fixed;z-index:9998;background:#fff;border:1px solid #bbb;border-radius:4px;box-shadow:0 1px 5px rgba(0,0,0,.4);padding:3px;font:11px "IBM Plex Sans",system-ui;color:#333;display:flex;gap:2px;align-items:center';
+      document.body.appendChild(ed);
+    }
+    function btn(id, t, title) { return '<button data-a="' + id + '" title="' + (title || '') + '" style="background:#fff;color:#333;border:1px solid #ccc;border-radius:3px;min-width:24px;height:24px;padding:0 6px;cursor:pointer;font:600 12px \'IBM Plex Sans\',system-ui" onmouseover="this.style.background=\'#f4f4f4\'" onmouseout="this.style.background=\'#fff\'">' + t + '</button>'; }
+    ed.innerHTML = '<span style="font:600 11px \'IBM Plex Mono\',monospace;padding:0 4px;color:#16315E">1"=' + Math.round(72 / S.planProj.ppf) + '\'</span>'
+      + btn('zin', '−', 'Zoom in') + btn('zout', '+', 'Zoom out')
+      + '<span style="opacity:.4">|</span>' + btn('rl', '↺', 'Rotate left') + btn('rr', '↻', 'Rotate right')
+      + '<span style="opacity:.4">|</span>' + btn('north', '⊙ N', 'True north') + btn('ext', '⤢ Fit', 'Zoom to extent');
+    var svg = $('pl-sheet'), ctm = svg.getScreenCTM(), pt = svg.createSVGPoint();
+    pt.x = PWIN.x0; pt.y = PWIN.y0; var sp = pt.matrixTransform(ctm);
+    ed.style.left = Math.max(8, Math.min(window.innerWidth - 320, sp.x + 4)) + 'px';
+    ed.style.top = Math.max(60, sp.y + 4) + 'px';
+    ed.style.display = 'flex';
+    Array.prototype.forEach.call(ed.querySelectorAll('button'), function (b) { b.onclick = function () { planAction(b.getAttribute('data-a')); }; });
+  }
+  function planAction(a) {
+    if (!S.selId) return;
+    var pv = S.planView || (S.planView = { rot: null, sc: null, center: null }), P = S.planProj, rot = P ? P.rot : 0;
+    var curSc = P ? Math.round(72 / P.ppf) : 100, i = EFL_SCALES.indexOf(curSc);
+    if (i < 0) i = EFL_SCALES.reduce(function (b, s, k) { return Math.abs(s - curSc) < Math.abs(EFL_SCALES[b] - curSc) ? k : b; }, 0);
+    if (a === 'zin') { pv.sc = EFL_SCALES[Math.max(0, i - 1)]; }
+    else if (a === 'zout') { pv.sc = EFL_SCALES[Math.min(EFL_SCALES.length - 1, i + 1)]; }
+    else if (a === 'rl') { pv.rot = rot - 15; }
+    else if (a === 'rr') { pv.rot = rot + 15; }
+    else if (a === 'north') { pv.rot = 0; pv.sc = null; pv.center = null; }    // true north + refit
+    else if (a === 'ext') { pv.sc = null; pv.center = null; }                   // zoom to extent (keep rotation)
+    var s = S.sections.find(function (x) { return x.id === S.selId; }); if (s) renderSheet(s);
   }
 
   // ---- FTR library (per-park PDF store; reference/QC pane, NOT printed) ------
@@ -978,8 +1019,7 @@
   function drawCallouts() {
     var layer = document.getElementById('pl-colayer'); if (!layer) return;
     if (!S.selId) { layer.innerHTML = ''; return; }
-    var s = S.sections.find(function (x) { return x.id === S.selId; });
-    var proj = s ? computeProj(s) : null; if (!proj) { layer.innerHTML = ''; return; }
+    var proj = planProjFns(); if (!proj) { layer.innerHTML = ''; return; }
     var migrated = false;
     var out = S.callouts.map(function (co) {
       if (ensureCoGeo(co, proj)) migrated = true;
@@ -1016,7 +1056,7 @@
     function up() {
       document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up);
       delete co._dragging;
-      var s = S.sections.find(function (x) { return x.id === S.selId; }), proj = s && computeProj(s);
+      var proj = planProjFns();
       if (proj) {                                     // bake the drag back into the geographic anchor
         if (what === 'box') { var b = proj.inv(co.bx, co.by); co.blat = b[0]; co.blng = b[1]; }
         else { var t = proj.inv(co.tx, co.ty); co.lat = t[0]; co.lng = t[1]; }
@@ -1034,7 +1074,7 @@
       svg.removeEventListener('click', once); svg.style.cursor = ''; S.addMode = false;
       var p = svgPt(e), cid = 'co' + Date.now();
       var bxp = Math.max(56, Math.min(1110, p.x - 120)), byp = Math.max(60, Math.min(686, p.y - 46));
-      var s = S.sections.find(function (x) { return x.id === S.selId; }), proj = s && computeProj(s);
+      var proj = planProjFns();
       var co = { cid: cid, text: 'New callout', type: 'arrow', tx: p.x, ty: p.y, bx: bxp, by: byp };
       if (proj) { var t = proj.inv(p.x, p.y), b = proj.inv(bxp, byp); co.lat = t[0]; co.lng = t[1]; co.blat = b[0]; co.blng = b[1]; }
       S.callouts.push(co); S.selCallout = cid; drawCallouts(); saveCallouts(); openCalloutEditor(cid);
@@ -1078,7 +1118,7 @@
   // Fan callouts into clean left/right columns (boxes at the plan-window edges, leaders to each tip).
   function arrangeCallouts() {
     if (!S.selId || !S.callouts.length) return;
-    var s = S.sections.find(function (x) { return x.id === S.selId; }), proj = s && computeProj(s); if (!proj) return;
+    var proj = planProjFns(); if (!proj) return;
     S.callouts.forEach(function (c) { ensureCoGeo(c, proj); var t = proj.fwd(c.lat, c.lng); c.tx = t[0]; c.ty = t[1]; });
     var mid = (PWIN.x0 + PWIN.x1) / 2, L = [], R = [];
     S.callouts.forEach(function (c) { (c.tx < mid ? L : R).push(c); });
@@ -1131,6 +1171,24 @@
     if (!deg) return [p[0], p[1]];
     var r = deg * Math.PI / 180, c = Math.cos(r), s = Math.sin(r), dx = p[0] - cx, dy = p[1] - cy;
     return [cx + dx * c - dy * s, cy + dx * s + dy * c];
+  }
+  // Auto-rotation (deg, screen) that turns a route's principal axis horizontal to fill the landscape sheet.
+  function autoRotFill(pts, cxf, cyf) {
+    var Sxx = 0, Syy = 0, Sxy = 0;
+    pts.forEach(function (p) { var ox = p[0] - cxf, oy = -(p[1] - cyf); Sxx += ox * ox; Syy += oy * oy; Sxy += ox * oy; });
+    var rot = -0.5 * Math.atan2(2 * Sxy, Sxx - Syy) * 180 / Math.PI;
+    while (rot > 90) rot -= 180; while (rot <= -90) rot += 180;
+    return Math.round(rot);
+  }
+  // The 1-up plan projection (north-up fit + plan rotation), stored by renderSheet so callouts stay in sync.
+  function planProjFns() {
+    var P = S.planProj; if (!P) return null;
+    function nf(lat, lng) { return [P.mx + (lng * FT_PER_DEG * P.kx - P.cxf) * P.ppf, P.my - (lat * FT_PER_DEG - P.cyf) * P.ppf]; }
+    function ni(x, y) { return [((P.my - y) / P.ppf + P.cyf) / FT_PER_DEG, ((x - P.mx) / P.ppf + P.cxf) / (FT_PER_DEG * P.kx)]; }
+    return {
+      fwd: function (lat, lng) { return rotatePt(nf(lat, lng), P.mx, P.my, P.rot); },
+      inv: function (x, y) { var q = rotatePt([x, y], P.mx, P.my, -P.rot); return ni(q[0], q[1]); }
+    };
   }
   function initImportCallouts() {
     var btn = $('pl-co-import'), inp = $('pl-co-imp-file');
