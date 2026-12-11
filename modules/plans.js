@@ -113,41 +113,68 @@
   function isArea(s) { return s.type === 'area'; }
 
   // ---- bootstrap ------------------------------------------------------------
+  function buildCounts(photos) {
+    var c = {};
+    (photos || []).forEach(function (p) {
+      [p && p.rip_route, p && p.rip_lot].forEach(function (k) { if (k) c[k] = (c[k] || 0) + 1; });
+    });
+    S.counts = c;
+  }
+  // Switch the whole page to a cached park.
+  function applyPark(rec) {
+    S.park = rec.name || rec.park || '';
+    S.ftrPark = rec.park || '';
+    S.sections = (rec.sections || []).slice();
+    S.c6 = indexByRoute(rec.segments || []);
+    S.c7 = {}; S.selId = null; S.selCallout = null; S.callouts = []; closeCalloutEditor();
+    var pk = $('pl-park'); if (pk) pk.textContent = S.park;
+    var sel = $('pl-park-sel'); if (sel && rec.park) sel.value = rec.park;
+    if (!S.map) initMap();
+    renderSheet(null);
+    renderNav();
+    readFTR(S.ftrPark).then(function (files) { S.ftrFiles = files || []; renderFTRPane(0); });
+    readC7(S.ftrPark).then(function (c7) {
+      S.c7 = indexByRoute(c7);
+      if (S.selId) { var s = S.sections.find(function (x) { return x.id === S.selId; }); if (s) renderSheet(s); }
+    });
+  }
+  function refreshParkSelector(preferKey) {
+    return readParks().then(function (parks) {
+      var sel = $('pl-park-sel'); if (!sel) return null;
+      parks.sort(function (a, b) { return (a.park || '') < (b.park || '') ? -1 : 1; });
+      sel.innerHTML = parks.length
+        ? parks.map(function (p) { return '<option value="' + esc(p.park) + '">' + esc(p.park + (p.name && p.name !== p.park ? ' — ' + p.name : '')) + '</option>'; }).join('')
+        : '<option value="">(no parks yet)</option>';
+      var chosen = parks.filter(function (p) { return p.park === preferKey; })[0] || parks[0] || null;
+      if (chosen) sel.value = chosen.park;
+      return chosen;
+    });
+  }
+  function initParkSelector() {
+    var sel = $('pl-park-sel');
+    if (sel) sel.addEventListener('change', function () {
+      var v = sel.value; if (!v) return;
+      readParks().then(function (parks) { var rec = parks.filter(function (p) { return p.park === v; })[0]; if (rec) applyPark(rec); });
+    });
+  }
   function init() {
     Promise.all([readBundle(), readPhotos(), readC6()]).then(function (r) {
       var bundle = r[0], photos = r[1] || [], c6 = r[2] || [];
-      if (!bundle || !Array.isArray(bundle.sections) || !bundle.sections.length) {
-        $('pl-nav').innerHTML =
-          '<div class="pl-empty">No park loaded.<br><br>Open <b>Roadwalk2</b>, load a park ' +
-          'in the <b>RIP</b> tab, then come back to <b>Plans</b>.</div>';
-        return;
+      S.photos = photos; buildCounts(photos);
+      var activeKey = null, pre = Promise.resolve();
+      if (bundle && Array.isArray(bundle.sections) && bundle.sections.length) {
+        activeKey = (bundle.park || (bundle.sections[0] && identOf(bundle.sections[0]).split('-')[0]) || bundle.name || '').trim();
+        pre = cachePark(activeKey, bundle.name || activeKey, bundle.sections, c6);
       }
-      S.park = bundle.park || bundle.name || '';
-      S.sections = bundle.sections.slice();
-      S.c6 = indexByRoute(c6);
-
-      // Photo counts per ident: a photo's rip_route (roads) or rip_lot (lots).
-      var c = {};
-      photos.forEach(function (p) {
-        [p && p.rip_route, p && p.rip_lot].forEach(function (k) {
-          if (k) c[k] = (c[k] || 0) + 1;
+      pre.then(function () {
+        refreshParkSelector(activeKey).then(function (chosen) {
+          if (chosen) applyPark(chosen);
+          else {
+            $('pl-nav').innerHTML = '<div class="pl-empty">No park loaded.<br><br>Open <b>Roadwalk2</b>, load a park ' +
+              'in the <b>RIP</b> tab, then come back to <b>Plans</b> — it will appear in the park selector.</div>';
+            if (!S.map) initMap(); renderSheet(null);
+          }
         });
-      });
-      S.counts = c;
-
-      $('pl-park').textContent = S.park || '(unnamed park)';
-      initMap();
-      renderSheet(null);
-      renderNav();
-
-      // Cycle 7 widths (preferred) load after; refresh the open sheet when ready.
-      var parkCode = (bundle.park || (S.sections[0] && identOf(S.sections[0]).split('-')[0]) || '').trim();
-      // FTR library for this park (reference/QC pane).
-      S.ftrPark = parkCode;
-      readFTR(parkCode).then(function (files) { S.ftrFiles = files || []; renderFTRPane(0); });
-      readC7(parkCode).then(function (c7) {
-        S.c7 = indexByRoute(c7);
-        if (S.selId) { var s = S.sections.find(function (x) { return x.id === S.selId; }); if (s) renderSheet(s); }
       });
     });
   }
@@ -426,18 +453,40 @@
   }
 
   // ---- FTR library (per-park PDF store; reference/QC pane, NOT printed) ------
-  var FTR_DB = 'roadwalk2_plans', FTR_STORE = 'ftr', CO_STORE = 'callouts', _ftrURL = null;
+  var FTR_DB = 'roadwalk2_plans', FTR_STORE = 'ftr', CO_STORE = 'callouts', PARK_STORE = 'parks', _ftrURL = null;
   function ftrDB() {
     return new Promise(function (res, rej) {
-      var rq = indexedDB.open(FTR_DB, 2);
+      var rq = indexedDB.open(FTR_DB, 3);
       rq.onupgradeneeded = function () {
         var db = rq.result;
         if (!db.objectStoreNames.contains(FTR_STORE)) db.createObjectStore(FTR_STORE, { keyPath: 'id' });
         if (!db.objectStoreNames.contains(CO_STORE)) db.createObjectStore(CO_STORE, { keyPath: 'id' });
+        if (!db.objectStoreNames.contains(PARK_STORE)) db.createObjectStore(PARK_STORE, { keyPath: 'id' });
       };
       rq.onsuccess = function () { res(rq.result); };
       rq.onerror = function () { rej(rq.error); };
     });
+  }
+  // Plans caches each park it sees (so the park selector can reopen any of them,
+  // even though RoadWalk2 only keeps the ONE active park loaded at a time).
+  function cachePark(key, name, sections, c6segs) {
+    if (!key) return Promise.resolve();
+    return ftrDB().then(function (db) {
+      return new Promise(function (res) {
+        var tx = db.transaction(PARK_STORE, 'readwrite');
+        tx.objectStore(PARK_STORE).put({ id: key, park: key, name: name || key, sections: sections || [], segments: c6segs || [], savedAt: Date.now() });
+        tx.oncomplete = res; tx.onerror = res;
+      });
+    }).catch(function () {});
+  }
+  function readParks() {
+    return ftrDB().then(function (db) {
+      return new Promise(function (res) {
+        var rq = db.transaction(PARK_STORE, 'readonly').objectStore(PARK_STORE).getAll();
+        rq.onsuccess = function () { res(rq.result || []); };
+        rq.onerror = function () { res([]); };
+      });
+    }).catch(function () { return []; });
   }
   function coKey(park, route) { return (park || '') + '|' + (route || ''); }
   function readCallouts(park, route) {
@@ -670,6 +719,63 @@
     });
   }
 
+  // ---- import callouts (from the offline FTR-extraction JSON) ----------------
+  // Projection for a route (same math as renderSheet): lat/lng -> sheet points.
+  function computeProj(s) {
+    var lls = toLatLngs(s.alignment); if (!lls.length) return null;
+    var lat0 = lls.reduce(function (a, p) { return a + p[0]; }, 0) / lls.length;
+    var kx = Math.cos(lat0 * Math.PI / 180) || 1;
+    var pts = lls.map(function (p) { return [p[1] * FT_PER_DEG * kx, p[0] * FT_PER_DEG]; });
+    var xs = pts.map(function (p) { return p[0]; }), ys = pts.map(function (p) { return p[1]; });
+    var minX = Math.min.apply(null, xs), maxX = Math.max.apply(null, xs);
+    var minY = Math.min.apply(null, ys), maxY = Math.max.apply(null, ys);
+    var pw = PWIN.x1 - PWIN.x0, ph = PWIN.y1 - PWIN.y0;
+    var ppf = 72 / planScale(Math.max(((maxX - minX) || 1) / pw, ((maxY - minY) || 1) / ph) * 72 / 0.9);
+    var cxf = (minX + maxX) / 2, cyf = (minY + maxY) / 2, mx = (PWIN.x0 + PWIN.x1) / 2, my = (PWIN.y0 + PWIN.y1) / 2;
+    return function (lat, lng) { return [mx + (lng * FT_PER_DEG * kx - cxf) * ppf, my - (lat * FT_PER_DEG - cyf) * ppf]; };
+  }
+  function initImportCallouts() {
+    var btn = $('pl-co-import'), inp = $('pl-co-imp-file');
+    if (btn && inp) btn.addEventListener('click', function () { inp.click(); });
+    if (inp) inp.addEventListener('change', function () {
+      var f = inp.files && inp.files[0]; inp.value = '';
+      if (f) f.text().then(importCalloutsJSON);
+    });
+  }
+  function importCalloutsJSON(txt) {
+    var data; try { data = JSON.parse(txt); } catch (e) { alert('Not valid JSON.'); return; }
+    var routes = data.routes || {}, rids = Object.keys(routes), placed = 0, unmatched = [];
+    var jobs = rids.map(function (rid) {
+      var sec = S.sections.find(function (s) { return identOf(s) === rid; });
+      if (!sec) { unmatched.push(rid); return Promise.resolve(); }
+      var proj = computeProj(sec); if (!proj) return Promise.resolve();
+      var cos = (routes[rid] || []).filter(function (c) { return isFinite(c.lat) && isFinite(c.lng); }).map(function (c, i) {
+        var tip = proj(c.lat, c.lng), dx = (c.side === 'R') ? 90 : -120;
+        placed++;
+        return { cid: 'im' + Date.now() + '_' + i + '_' + Math.random().toString(36).slice(2, 6),
+                 text: c.text || '', type: c.type || 'arrow',
+                 tx: Math.round(tip[0] * 10) / 10, ty: Math.round(tip[1] * 10) / 10,
+                 bx: Math.round(Math.max(56, Math.min(1110, tip[0] + dx))), by: Math.round(Math.max(60, Math.min(686, tip[1] - 40))) };
+      });
+      var key = coKey(S.ftrPark || S.park, rid);
+      return readCallouts(S.ftrPark || S.park, rid).then(function (ex) {
+        return ftrDB().then(function (db) {
+          return new Promise(function (res) {
+            var tx = db.transaction(CO_STORE, 'readwrite');
+            tx.objectStore(CO_STORE).put({ id: key, callouts: ex.concat(cos) });
+            tx.oncomplete = res; tx.onerror = res;
+          });
+        });
+      });
+    });
+    Promise.all(jobs).then(function () {
+      if (S.selId) { var s = S.sections.find(function (x) { return x.id === S.selId; });
+        if (s) readCallouts(S.ftrPark || S.park, identOf(s)).then(function (c) { S.callouts = c; drawCallouts(); }); }
+      alert('Imported ' + placed + ' callout(s) across ' + (rids.length - unmatched.length) + ' route(s).' +
+        (unmatched.length ? '\nNot found in this park: ' + unmatched.join(', ') : ''));
+    });
+  }
+
   // ---- print ----------------------------------------------------------------
   function printSheet() {
     var svg = $('pl-sheet');
@@ -690,6 +796,8 @@
     initFTR();
     initSplitters();
     initCallouts();
+    initImportCallouts();
+    initParkSelector();
     init();
   });
 })();

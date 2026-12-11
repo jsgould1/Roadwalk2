@@ -59,7 +59,9 @@
   <div class="hdr">
     <span class="brand">AECOM <small>Delivering a better world</small></span>
     <span class="crumb">RoadWalk2 · PLANS</span>
-    <span class="crumb">— <span id="pl-park">loading…</span></span>
+    <span class="crumb">—</span>
+    <select id="pl-park-sel" title="Choose a park" style="font:600 12px 'IBM Plex Sans';background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:6px;padding:4px 8px"></select>
+    <span id="pl-park" hidden></span>
     <span class="sp"></span>
     <button class="pl-print" id="pl-print" title="Print the current 11×17 sheet">🖨 Print sheet</button>
     <a class="back" href="index.html" title="Back to the inspection app">← RoadWalk2</a>
@@ -89,6 +91,9 @@
         </label>
         <button id="pl-co-add" title="Add a callout: click where it points, then type the note"
           style="font:600 11px 'IBM Plex Sans';color:#fff;background:#16315E;border:0;border-radius:6px;padding:5px 10px;cursor:pointer">➕ Add callout</button>
+        <button id="pl-co-import" title="Import callouts extracted offline from the FTR (JSON)"
+          style="font:600 11px 'IBM Plex Sans';color:#16315E;background:#fff;border:1px solid #16315E;border-radius:6px;padding:5px 10px;cursor:pointer">⬆ Import callouts</button>
+        <input type="file" id="pl-co-imp-file" accept="application/json,.json" hidden>
         <span style="flex:1 1 auto"></span>
       </div>
 
@@ -120,6 +125,6 @@
   </div>
 
   <script src="lib/leaflet.js"></script>
-  <script src="modules/plans.js?v=6"></script>
+  <script src="modules/plans.js?v=7"></script>
 </body>
 </html>
