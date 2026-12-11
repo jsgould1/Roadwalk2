@@ -103,7 +103,7 @@
             baseLayer: null, geoLayer: null, c6: {}, c7: {}, widthExag: 1, widthSrc: '',
             ftrPark: '', ftrFiles: [],
             callouts: [], selCallout: null, addMode: false,
-            layout: '1', panels: [], activePanel: 0, stripN: 2, coCache: {},
+            layout: '1', panels: [], activePanel: 0, stripN: 2, coCache: {}, lwCache: {}, linework: [],
             planView: { rot: null, sc: null, center: null }, planProj: null };
 
   function $(id) { return document.getElementById(id); }
@@ -128,7 +128,7 @@
     S.ftrPark = rec.park || '';
     S.sections = (rec.sections || []).slice();
     S.c6 = indexByRoute(rec.segments || []);
-    S.c7 = {}; S.selId = null; S.selCallout = null; S.callouts = []; S.coCache = {}; closeCalloutEditor();
+    S.c7 = {}; S.selId = null; S.selCallout = null; S.callouts = []; S.coCache = {}; S.lwCache = {}; S.linework = []; closeCalloutEditor();
     S.layout = '1'; S.panels = []; S.activePanel = 0; closePanelControls();
     var lsel = $('pl-layout'); if (lsel) lsel.value = '1';
     var pk = $('pl-park'); if (pk) pk.textContent = S.park;
@@ -287,7 +287,8 @@
     }
     S.selCallout = null; closeCalloutEditor();
     S.planView = { rot: null, sc: null, center: null };   // each route re-auto-rotates to fill
-    readCallouts(S.ftrPark || S.park, identOf(s)).then(function (cos) { S.callouts = cos || []; renderSheet(s); });
+    Promise.all([readCallouts(S.ftrPark || S.park, identOf(s)), readLinework(S.ftrPark || S.park, identOf(s))])
+      .then(function (r) { S.callouts = r[0] || []; S.linework = r[1] || []; renderSheet(s); });
   }
 
   // ---- live map (imagery reuse: Esri aerial + OSM + opacity) ----------------
@@ -474,6 +475,30 @@
     }
     return out.join('');
   }
+  var WHEEL_RE = /(\d+)\s+(?:[a-z][a-z ]{0,18})?wheel\s*stops?/i;   // "13 Wheel Stops", "10 Plastic wheel stops"
+  // Treatment linework (colored lines/polys from the field figures) + wheel-stop dashed lines.
+  // fwd(lat,lng)->[x,y]; cos = this route's callouts (for wheel-stop counts); ppf = pt/ft (for sizing).
+  function lineworkSVG(features, fwd, cos, ppf) {
+    var out = [];
+    (features || []).forEach(function (f) {
+      if (!f.coords || f.coords.length < 2) return;
+      var pts = f.coords.map(function (ll) { return fwd(ll[0], ll[1]); });
+      var pstr = pts.map(function (q) { return q[0].toFixed(1) + ',' + q[1].toFixed(1); }).join(' ');
+      var col = f.color || '#C0392B';
+      if (f.kind === 'polygon') out.push('<polygon points="' + pstr + '" fill="' + col + '22" stroke="' + col + '" stroke-width="1.1"/>');
+      else out.push('<polyline points="' + pstr + '" fill="none" stroke="' + col + '" stroke-width="1.4"/>');
+    });
+    // wheel stops: a dashed line whose dash COUNT = the number called out (each dash = one wheel stop)
+    (cos || []).forEach(function (c) {
+      var m = WHEEL_RE.exec(c.text || ''); if (!m || !isFinite(c.lat)) return;
+      var n = parseInt(m[1], 10); if (!(n >= 1) || n > 80) return;
+      var tip = fwd(c.lat, c.lng), Lpt = Math.min(Math.max(n * 9 * ppf, 26), 430);   // ~9 ft/stall, clamped
+      var u = Lpt / (2 * n - 1), a = [tip[0] - Lpt / 2, tip[1]], b = [tip[0] + Lpt / 2, tip[1]];
+      out.push('<line x1="' + a[0].toFixed(1) + '" y1="' + a[1].toFixed(1) + '" x2="' + b[0].toFixed(1) + '" y2="' + b[1].toFixed(1) + '" stroke="#111" stroke-width="2.4" stroke-linecap="butt" stroke-dasharray="' + u.toFixed(2) + ' ' + u.toFixed(2) + '"/>');
+      out.push(svT(tip[0], tip[1] - 4, n + ' WS', 4.6, 'middle', true));
+    });
+    return out.join('');
+  }
   // Thin grey centerlines of the OTHER roadway routes, projected by fwd(lat,lng)->[x,y] (context/adjacency).
   function adjacentLinework(curId, fwd) {
     var out = [];
@@ -574,9 +599,11 @@
       if (seg.s > 0.0001) ml += mlf(0, 1, seg.s * fullFt);
       if (seg.e < 0.9999) ml += mlf(fit.sheetPts.length - 1, fit.sheetPts.length - 2, seg.e * fullFt);
     }
-    var adj = adjacentLinework(s.id, function (lat, lng) { return fitFwd(fit, lat, lng); });
+    var pfwd = function (lat, lng) { return fitFwd(fit, lat, lng); };
+    var adj = adjacentLinework(s.id, pfwd);
     var sta = isArea(s) ? '' : stationMarks(fit.sheetPts, fit.ppf, ((s.mp_start || 0) * 5280) + (seg ? seg.s * fullFt : 0));
-    e.push('<g clip-path="url(#' + cid + ')"><g transform="rotate(' + rot + ' ' + mx + ' ' + my + ')">' + aer + adj + shape + sta + ml + '</g></g>');
+    var lwk = lineworkSVG(S.lwCache[route] || [], pfwd, S.coCache[route] || [], fit.ppf);   // treatment + wheel-stop lines
+    e.push('<g clip-path="url(#' + cid + ')"><g transform="rotate(' + rot + ' ' + mx + ' ' + my + ')">' + aer + adj + shape + sta + lwk + ml + '</g></g>');
     // north arrow (rotates to keep pointing true north), top-right
     var nx = R.x1 - 14, ny = R.y0 + 32;
     e.push('<g transform="rotate(' + rot + ' ' + nx + ' ' + ny + ')">' +
@@ -624,10 +651,11 @@
       var s = S.sections.find(function (x) { return x.id === o.routeId; });
       return s ? identOf(s) : null;
     }).filter(Boolean);
-    var need = routes.filter(function (r) { return !S.coCache[r]; });
+    var need = routes.filter(function (r) { return !S.coCache[r] || !S.lwCache[r]; });
     if (need.length) {
-      Promise.all(need.map(function (r) { return readCallouts(park, r).then(function (c) { S.coCache[r] = c || []; }); }))
-        .then(_renderComposedNow);
+      Promise.all(need.map(function (r) {
+        return Promise.all([readCallouts(park, r), readLinework(park, r)]).then(function (x) { S.coCache[r] = x[0] || []; S.lwCache[r] = x[1] || []; });
+      })).then(_renderComposedNow);
       return;
     }
     _renderComposedNow();
@@ -753,6 +781,7 @@
           g.push((ws.samples.length && sheetPts.length > 1) ? ribbon(sheetPts, ws.samples, ppf) : '<polyline points="' + sp + '" fill="none" stroke="#000" stroke-width="2"/>');
           g.push(stationMarks(sheetPts, ppf, (s.mp_start || 0) * 5280));   // stations + intervals
         }
+        g.push(lineworkSVG(S.linework, fwdNU, S.callouts, ppf));    // treatment linework + wheel-stop dashes
         g.push('</g></g>');
         e.push(g.join(''));
         // north arrow — turns with the map so it still points true north
@@ -829,20 +858,31 @@
   }
 
   // ---- FTR library (per-park PDF store; reference/QC pane, NOT printed) ------
-  var FTR_DB = 'roadwalk2_plans', FTR_STORE = 'ftr', CO_STORE = 'callouts', PARK_STORE = 'parks', SHEET_STORE = 'sheets', _ftrURL = null;
+  var FTR_DB = 'roadwalk2_plans', FTR_STORE = 'ftr', CO_STORE = 'callouts', PARK_STORE = 'parks', SHEET_STORE = 'sheets', LW_STORE = 'linework', _ftrURL = null;
   function ftrDB() {
     return new Promise(function (res, rej) {
-      var rq = indexedDB.open(FTR_DB, 4);
+      var rq = indexedDB.open(FTR_DB, 5);
       rq.onupgradeneeded = function () {
         var db = rq.result;
         if (!db.objectStoreNames.contains(FTR_STORE)) db.createObjectStore(FTR_STORE, { keyPath: 'id' });
         if (!db.objectStoreNames.contains(CO_STORE)) db.createObjectStore(CO_STORE, { keyPath: 'id' });
         if (!db.objectStoreNames.contains(PARK_STORE)) db.createObjectStore(PARK_STORE, { keyPath: 'id' });
         if (!db.objectStoreNames.contains(SHEET_STORE)) db.createObjectStore(SHEET_STORE, { keyPath: 'id' });
+        if (!db.objectStoreNames.contains(LW_STORE)) db.createObjectStore(LW_STORE, { keyPath: 'id' });
       };
       rq.onsuccess = function () { res(rq.result); };
       rq.onerror = function () { rej(rq.error); };
     });
+  }
+  function readLinework(park, route) {
+    return ftrDB().then(function (db) {
+      if (!db.objectStoreNames.contains(LW_STORE)) return [];
+      return new Promise(function (res) {
+        var rq = db.transaction(LW_STORE, 'readonly').objectStore(LW_STORE).get(coKey(park, route));
+        rq.onsuccess = function () { res((rq.result && rq.result.features) || []); };
+        rq.onerror = function () { res([]); };
+      });
+    }).catch(function () { return []; });
   }
   // Composed sheet (layout + panel assignments/views) per park.
   function saveComposition() {
@@ -1236,23 +1276,25 @@
                  lat: c.lat, lng: c.lng, blat: bll[0], blng: bll[1],
                  tx: Math.round(tip[0] * 10) / 10, ty: Math.round(tip[1] * 10) / 10, bx: Math.round(bxp), by: Math.round(byp) };
       });
-      if (!cos.length) return Promise.resolve();
-      var key = coKey(S.ftrPark || S.park, ident);
-      return readCallouts(S.ftrPark || S.park, ident).then(function (ex) {
+      var lw = (entry && Array.isArray(entry.linework)) ? entry.linework.filter(function (f) { return f && f.coords && f.coords.length > 1; }) : [];
+      if (!cos.length && !lw.length) return Promise.resolve();
+      var key = coKey(S.ftrPark || S.park, ident), park2 = S.ftrPark || S.park;
+      return readCallouts(park2, ident).then(function (ex) {
         return ftrDB().then(function (db) {
           return new Promise(function (res) {
-            var tx = db.transaction(CO_STORE, 'readwrite');
-            tx.objectStore(CO_STORE).put({ id: key, callouts: ex.concat(cos) });
+            var tx = db.transaction([CO_STORE, LW_STORE], 'readwrite');
+            if (cos.length) tx.objectStore(CO_STORE).put({ id: key, callouts: ex.concat(cos) });
+            if (lw.length) tx.objectStore(LW_STORE).put({ id: key, features: lw });   // treatment linework
             tx.oncomplete = res; tx.onerror = res;
           });
         });
       });
     });
     Promise.all(jobs).then(function () {
-      matched.forEach(function (r) { delete S.coCache[r]; });   // force composer to re-read imported routes
+      matched.forEach(function (r) { delete S.coCache[r]; delete S.lwCache[r]; });   // force re-read of imported routes
       if (S.layout && S.layout !== '1') renderComposedSheet();
       if (S.selId) { var s = S.sections.find(function (x) { return x.id === S.selId; });
-        if (s) readCallouts(S.ftrPark || S.park, identOf(s)).then(function (c) { S.callouts = c; drawCallouts(); }); }
+        if (s) selectSection(S.selId); }
       alert('Imported ' + placed + ' callout(s) across ' + matched.length + ' route(s).' +
         (unmatched.length ? '\nNot found in this park: ' + unmatched.join(', ') : '') +
         (lowConf.length ? '\n⚠ Low-confidence georef (verify): ' + lowConf.join(', ') : ''));
