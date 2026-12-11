@@ -476,28 +476,70 @@
     return out.join('');
   }
   var WHEEL_RE = /(\d+)\s+(?:[a-z][a-z ]{0,18})?wheel\s*stops?/i;   // "13 Wheel Stops", "10 Plastic wheel stops"
-  // Treatment linework (colored lines/polys from the field figures) + wheel-stop dashed lines.
-  // fwd(lat,lng)->[x,y]; cos = this route's callouts (for wheel-stop counts); ppf = pt/ft (for sizing).
-  function lineworkSVG(features, fwd, cos, ppf) {
-    var out = [];
-    (features || []).forEach(function (f) {
+  function distFt(a, b) { var la = (a[0] + b[0]) / 2, kx = Math.cos(la * Math.PI / 180); return Math.hypot((a[1] - b[1]) * FT_PER_DEG * kx, (a[0] - b[0]) * FT_PER_DEG); }
+  function hexRGB(c) { c = String(c || '').replace('#', ''); if (c.length === 3) c = c.split('').map(function (x) { return x + x; }).join(''); var r = parseInt(c.slice(0, 2), 16), g = parseInt(c.slice(2, 4), 16), b = parseInt(c.slice(4, 6), 16); return [r, g, b].some(isNaN) ? null : [r, g, b]; }
+  function isDarkColor(c) { var v = hexRGB(c); if (!v) return false; return Math.max(v[0], v[1], v[2]) < 95 && (Math.max(v[0], v[1], v[2]) - Math.min(v[0], v[1], v[2])) < 40; }
+  // Map a figure color to a treatment name + standard display color (user legend:
+  // green=edge drop, red/pink=patching, blue=drainage, yellow/orange=misc, brown=gate).
+  function treatOf(color) {
+    var v = hexRGB(color); if (!v) return { name: 'Other', color: '#555' };
+    var r = v[0], g = v[1], b = v[2], mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+    if (d < 30) return mx < 110 ? { name: 'Curb / Other', color: '#333' } : { name: 'Curb / Other', color: '#7f7f7f' };
+    var h; if (mx === r) h = ((g - b) / d) % 6; else if (mx === g) h = (b - r) / d + 2; else h = (r - g) / d + 4; h = h * 60; if (h < 0) h += 360;
+    if (h >= 10 && h < 45 && mx < 200 && b < 95 && g < r * 0.72) return { name: 'Gate', color: '#8B4513' };   // brown = dark orange
+    if (h < 18 || h >= 300) return { name: 'Patching', color: '#D21F1F' };                                     // red / pink / magenta
+    if (h >= 18 && h < 70) return { name: 'Misc', color: '#E8902E' };                                          // yellow / orange
+    if (h >= 70 && h < 170) return { name: 'Edge Drop', color: '#00A84A' };                                    // green
+    if (h >= 170 && h < 300) return { name: 'Drainage', color: '#1F6FD2' };                                    // cyan / blue
+    return { name: 'Other', color: '#555' };
+  }
+  // Treatment linework in standardized colors; wheel-stop callouts re-dash the REAL nearby line
+  // (dash count = number called out). No nearby line => nothing is drawn for that callout.
+  // treatsSet (optional) collects {name:color} present, for the legend. fwd(lat,lng)->[x,y].
+  function lineworkSVG(features, fwd, cos, ppf, treatsSet) {
+    features = features || []; var out = [], wsAssign = {};
+    (cos || []).forEach(function (c) {           // associate "N wheel stops" -> nearest real polyline (<=55 ft)
+      var m = WHEEL_RE.exec(c.text || ''); if (!m || !isFinite(c.lat)) return;
+      var n = parseInt(m[1], 10); if (!(n >= 1) || n > 80) return;
+      var bi = -1, bd = 1e9;
+      features.forEach(function (f, i) {
+        if (f.kind === 'polygon' || !f.coords || f.coords.length < 2) return;
+        var pref = isDarkColor(f.color) ? 0 : 14;   // wheel stops are drawn dark — prefer those
+        f.coords.forEach(function (vv) { var dd = distFt([c.lat, c.lng], vv) + pref; if (dd < bd) { bd = dd; bi = i; } });
+      });
+      if (bi >= 0 && bd <= 55 && (!(bi in wsAssign) || n > wsAssign[bi])) wsAssign[bi] = n;
+    });
+    features.forEach(function (f, i) {
       if (!f.coords || f.coords.length < 2) return;
       var pts = f.coords.map(function (ll) { return fwd(ll[0], ll[1]); });
       var pstr = pts.map(function (q) { return q[0].toFixed(1) + ',' + q[1].toFixed(1); }).join(' ');
-      var col = f.color || '#C0392B';
-      if (f.kind === 'polygon') out.push('<polygon points="' + pstr + '" fill="' + col + '22" stroke="' + col + '" stroke-width="1.1"/>');
-      else out.push('<polyline points="' + pstr + '" fill="none" stroke="' + col + '" stroke-width="1.4"/>');
-    });
-    // wheel stops: a dashed line whose dash COUNT = the number called out (each dash = one wheel stop)
-    (cos || []).forEach(function (c) {
-      var m = WHEEL_RE.exec(c.text || ''); if (!m || !isFinite(c.lat)) return;
-      var n = parseInt(m[1], 10); if (!(n >= 1) || n > 80) return;
-      var tip = fwd(c.lat, c.lng), Lpt = Math.min(Math.max(n * 9 * ppf, 26), 430);   // ~9 ft/stall, clamped
-      var u = Lpt / (2 * n - 1), a = [tip[0] - Lpt / 2, tip[1]], b = [tip[0] + Lpt / 2, tip[1]];
-      out.push('<line x1="' + a[0].toFixed(1) + '" y1="' + a[1].toFixed(1) + '" x2="' + b[0].toFixed(1) + '" y2="' + b[1].toFixed(1) + '" stroke="#111" stroke-width="2.4" stroke-linecap="butt" stroke-dasharray="' + u.toFixed(2) + ' ' + u.toFixed(2) + '"/>');
-      out.push(svT(tip[0], tip[1] - 4, n + ' WS', 4.6, 'middle', true));
+      if (i in wsAssign) {                         // wheel-stop row: dash the real line so there are N dashes
+        var n = wsAssign[i], L = 0, k; for (k = 1; k < pts.length; k++) L += Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]);
+        var u = L / Math.max(1, 2 * n - 1);
+        out.push('<polyline points="' + pstr + '" fill="none" stroke="#111" stroke-width="2.4" stroke-linecap="butt" stroke-dasharray="' + u.toFixed(2) + ' ' + u.toFixed(2) + '"/>');
+        if (treatsSet) treatsSet['Wheel Stops'] = '#111';
+        return;
+      }
+      var t = treatOf(f.color);
+      if (f.kind === 'polygon') out.push('<polygon points="' + pstr + '" fill="' + t.color + '22" stroke="' + t.color + '" stroke-width="1.2"/>');
+      else out.push('<polyline points="' + pstr + '" fill="none" stroke="' + t.color + '" stroke-width="1.6"/>');
+      if (treatsSet) treatsSet[t.name] = t.color;
     });
     return out.join('');
+  }
+  // Upright legend box (bottom-left of the plan window) listing the treatments present.
+  function legendBox(treats) {
+    var names = Object.keys(treats || {}); if (!names.length) return '';
+    var w = 128, rh = 11, x = PWIN.x0 + 8, h = names.length * rh + 17, y = PWIN.y1 - 8 - h;
+    var g = ['<g>', '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" fill="#fff" fill-opacity="0.92" stroke="#000" stroke-width="0.6"/>'];
+    g.push(svT(x + 6, y + 11, 'LEGEND', 6.5, 'start', true));
+    names.forEach(function (nm, i) {
+      var ly = y + 17 + i * rh + 5, col = treats[nm];
+      if (nm === 'Wheel Stops') g.push('<line x1="' + (x + 6) + '" y1="' + ly + '" x2="' + (x + 28) + '" y2="' + ly + '" stroke="#111" stroke-width="2.2" stroke-dasharray="3 2"/>');
+      else g.push('<line x1="' + (x + 6) + '" y1="' + ly + '" x2="' + (x + 28) + '" y2="' + ly + '" stroke="' + col + '" stroke-width="2.4"/>');
+      g.push(svT(x + 33, ly + 2.2, nm, 5.6, 'start'));
+    });
+    g.push('</g>'); return g.join('');
   }
   // Thin grey centerlines of the OTHER roadway routes, projected by fwd(lat,lng)->[x,y] (context/adjacency).
   function adjacentLinework(curId, fwd) {
@@ -781,9 +823,11 @@
           g.push((ws.samples.length && sheetPts.length > 1) ? ribbon(sheetPts, ws.samples, ppf) : '<polyline points="' + sp + '" fill="none" stroke="#000" stroke-width="2"/>');
           g.push(stationMarks(sheetPts, ppf, (s.mp_start || 0) * 5280));   // stations + intervals
         }
-        g.push(lineworkSVG(S.linework, fwdNU, S.callouts, ppf));    // treatment linework + wheel-stop dashes
+        var __treats = {};
+        g.push(lineworkSVG(S.linework, fwdNU, S.callouts, ppf, __treats));    // treatment linework + wheel-stop dashes
         g.push('</g></g>');
         e.push(g.join(''));
+        e.push(legendBox(__treats));                                          // upright legend (treatments present)
         // north arrow — turns with the map so it still points true north
         var nx = 1146, ny = 122;
         e.push('<g transform="rotate(' + rot + ' ' + nx + ' ' + ny + ')">' +
