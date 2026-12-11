@@ -89,6 +89,15 @@
             <option>5</option><option>8</option><option>10</option>
           </select>
         </label>
+        <label title="Compose the sheet: pick a layout, then click a panel and a route to place it">Layout
+          <select id="pl-layout">
+            <option value="1">1-up</option>
+            <option value="2v">2 stacked</option>
+            <option value="2h">2 side-by-side</option>
+            <option value="3h">3 side-by-side</option>
+            <option value="2x2">2×2 quad</option>
+          </select>
+        </label>
         <button id="pl-co-add" title="Add a callout: click where it points, then type the note"
           style="font:600 11px 'IBM Plex Sans';color:#fff;background:#16315E;border:0;border-radius:6px;padding:5px 10px;cursor:pointer">➕ Add callout</button>
         <button id="pl-co-import" title="Import callouts extracted offline from the FTR (JSON)"
@@ -125,6 +134,6 @@
   </div>
 
   <script src="lib/leaflet.js"></script>
-  <script src="modules/plans.js?v=8"></script>
+  <script src="modules/plans.js?v=9"></script>
 </body>
 </html>
