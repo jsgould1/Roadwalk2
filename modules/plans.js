@@ -1211,15 +1211,23 @@
       var f = inp.files && inp.files[0]; inp.value = '';
       if (f) f.text().then(importCalloutsJSON);
     });
+    window.__plansImport = importCalloutsJSON;   // scripted import (same path as the file picker)
   }
+  // Accepts both the app format ({routes:{ident:[{text,lat,lng,type,side}]}}) and the offline
+  // extraction format ({park,routes:{ "<ident>"|"lot:<ident>": {callouts:[...],geo_method,geo_confidence,...}}}).
   function importCalloutsJSON(txt) {
     var data; try { data = JSON.parse(txt); } catch (e) { alert('Not valid JSON.'); return; }
-    var routes = data.routes || {}, rids = Object.keys(routes), placed = 0, unmatched = [];
+    var routes = data.routes || data || {}, rids = Object.keys(routes), placed = 0, matched = [], unmatched = [], lowConf = [];
     var jobs = rids.map(function (rid) {
-      var sec = S.sections.find(function (s) { return identOf(s) === rid; });
-      if (!sec) { unmatched.push(rid); return Promise.resolve(); }
+      var entry = routes[rid];
+      var arr = Array.isArray(entry) ? entry : ((entry && entry.callouts) || []);   // extraction: .callouts; app: array
+      var ident = String(rid).replace(/^lot:/i, '');                                 // lot:CAHA-0900 -> CAHA-0900
+      var sec = S.sections.find(function (s) { return identOf(s) === ident; });
+      if (!sec) { if (arr.length) unmatched.push(ident); return Promise.resolve(); }
+      matched.push(ident);
+      if (entry && entry.geo_confidence === 'low') lowConf.push(ident);
       var proj = computeProj(sec); if (!proj) return Promise.resolve();
-      var cos = (routes[rid] || []).filter(function (c) { return isFinite(c.lat) && isFinite(c.lng); }).map(function (c, i) {
+      var cos = arr.filter(function (c) { return isFinite(c.lat) && isFinite(c.lng); }).map(function (c, i) {
         var tip = proj.fwd(c.lat, c.lng), dx = (c.side === 'R') ? 90 : -120;
         var bxp = Math.max(56, Math.min(1110, tip[0] + dx)), byp = Math.max(60, Math.min(686, tip[1] - 40)), bll = proj.inv(bxp, byp);
         placed++;
@@ -1228,8 +1236,9 @@
                  lat: c.lat, lng: c.lng, blat: bll[0], blng: bll[1],
                  tx: Math.round(tip[0] * 10) / 10, ty: Math.round(tip[1] * 10) / 10, bx: Math.round(bxp), by: Math.round(byp) };
       });
-      var key = coKey(S.ftrPark || S.park, rid);
-      return readCallouts(S.ftrPark || S.park, rid).then(function (ex) {
+      if (!cos.length) return Promise.resolve();
+      var key = coKey(S.ftrPark || S.park, ident);
+      return readCallouts(S.ftrPark || S.park, ident).then(function (ex) {
         return ftrDB().then(function (db) {
           return new Promise(function (res) {
             var tx = db.transaction(CO_STORE, 'readwrite');
@@ -1240,12 +1249,13 @@
       });
     });
     Promise.all(jobs).then(function () {
-      rids.forEach(function (r) { delete S.coCache[r]; });   // force composer to re-read imported routes
+      matched.forEach(function (r) { delete S.coCache[r]; });   // force composer to re-read imported routes
       if (S.layout && S.layout !== '1') renderComposedSheet();
       if (S.selId) { var s = S.sections.find(function (x) { return x.id === S.selId; });
         if (s) readCallouts(S.ftrPark || S.park, identOf(s)).then(function (c) { S.callouts = c; drawCallouts(); }); }
-      alert('Imported ' + placed + ' callout(s) across ' + (rids.length - unmatched.length) + ' route(s).' +
-        (unmatched.length ? '\nNot found in this park: ' + unmatched.join(', ') : ''));
+      alert('Imported ' + placed + ' callout(s) across ' + matched.length + ' route(s).' +
+        (unmatched.length ? '\nNot found in this park: ' + unmatched.join(', ') : '') +
+        (lowConf.length ? '\n⚠ Low-confidence georef (verify): ' + lowConf.join(', ') : ''));
     });
   }
 
