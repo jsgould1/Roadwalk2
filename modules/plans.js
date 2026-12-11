@@ -103,7 +103,7 @@
             baseLayer: null, geoLayer: null, c6: {}, c7: {}, widthExag: 3, widthSrc: '',
             ftrPark: '', ftrFiles: [],
             callouts: [], selCallout: null, addMode: false,
-            layout: '1', panels: [], activePanel: 0, stripN: 2 };
+            layout: '1', panels: [], activePanel: 0, stripN: 2, coCache: {} };
 
   function $(id) { return document.getElementById(id); }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
@@ -127,7 +127,7 @@
     S.ftrPark = rec.park || '';
     S.sections = (rec.sections || []).slice();
     S.c6 = indexByRoute(rec.segments || []);
-    S.c7 = {}; S.selId = null; S.selCallout = null; S.callouts = []; closeCalloutEditor();
+    S.c7 = {}; S.selId = null; S.selCallout = null; S.callouts = []; S.coCache = {}; closeCalloutEditor();
     S.layout = '1'; S.panels = []; S.activePanel = 0; closePanelControls();
     var lsel = $('pl-layout'); if (lsel) lsel.value = '1';
     var pk = $('pl-park'); if (pk) pk.textContent = S.park;
@@ -533,8 +533,37 @@
     for (var j = 0; j < 4; j++) e.push('<rect x="' + (bx + seg * j) + '" y="' + by + '" width="' + seg + '" height="3" fill="' + (j % 2 ? 'none' : '#000') + '" stroke="#000" stroke-width="0.3"/>');
     [0, 2, 4].forEach(function (j) { e.push(svT(bx + seg * j, by - 2, String(fit.sc * j / 2), 5, 'middle')); });
     e.push(svT(bx + 44, by + 9, '1" = ' + fit.sc + '\'' + (view.sc ? '' : ' (fit)'), 5.5, 'middle'));
+    // callouts for this route, re-projected into the panel (upright text, rotated anchors, clipped to panel)
+    var cos = S.coCache[route] || [];
+    if (cos.length) {
+      var pj = null, coOut = [];
+      cos.forEach(function (co) {
+        if (!isFinite(co.lat) || !isFinite(co.blat)) { pj = pj || computeProj(s); if (pj) ensureCoGeo(co, pj); }
+        if (!isFinite(co.lat) || !isFinite(co.blat)) return;
+        var t = rotatePt(fitFwd(fit, co.lat, co.lng), mx, my, rot);
+        var b = rotatePt(fitFwd(fit, co.blat, co.blng), mx, my, rot);
+        coOut.push(calloutSVG(co, t, b, false, false));
+      });
+      if (coOut.length) e.push('<g clip-path="url(#' + cid + ')">' + coOut.join('') + '</g>');
+    }
   }
   function renderComposedSheet() {
+    // Ensure every placed route's callouts are cached by IDENT (so drawPanel can render them synchronously).
+    var park = S.ftrPark || S.park;
+    var routes = (S.panels || []).map(function (p) {
+      var o = panelObj(p); if (!o) return null;
+      var s = S.sections.find(function (x) { return x.id === o.routeId; });
+      return s ? identOf(s) : null;
+    }).filter(Boolean);
+    var need = routes.filter(function (r) { return !S.coCache[r]; });
+    if (need.length) {
+      Promise.all(need.map(function (r) { return readCallouts(park, r).then(function (c) { S.coCache[r] = c || []; }); }))
+        .then(_renderComposedNow);
+      return;
+    }
+    _renderComposedNow();
+  }
+  function _renderComposedNow() {
     var svg = $('pl-sheet'); if (!svg) return;
     var e = [];
     drawFrameTitle(e, (S.park || '').toUpperCase(), 'MULTIPLE ROUTES — SEE PLAN PANELS', true);
@@ -741,7 +770,8 @@
   }
   function saveCallouts() {
     var s = S.sections.find(function (x) { return x.id === S.selId; }); if (!s) return;
-    var key = coKey(S.ftrPark || S.park, identOf(s));
+    var rid = identOf(s), key = coKey(S.ftrPark || S.park, rid);
+    S.coCache[rid] = S.callouts.slice();      // keep the composer's cache in sync with 1-up edits
     ftrDB().then(function (db) {
       try { db.transaction(CO_STORE, 'readwrite').objectStore(CO_STORE).put({ id: key, callouts: S.callouts }); } catch (e) {}
     });
@@ -846,35 +876,53 @@
     var t = Math.min((w / 2) / Math.abs(dx || 1e-9), (h / 2) / Math.abs(dy || 1e-9));
     return { x: cx + dx * t, y: cy + dy * t };
   }
-  function leaderHead(co, cx, cy) {
-    var dx = co.tx - cx, dy = co.ty - cy, L = Math.hypot(dx, dy) || 1, ux = dx / L, uy = dy / L, nx = -uy, ny = ux, ax = co.tx, ay = co.ty;
-    if (co.type === 'dot') return '<circle cx="' + ax + '" cy="' + ay + '" r="2.4" fill="#000"/>';
-    if (co.type === 'area') {   // open (unfilled) arrowhead
-      return '<polyline points="' + (ax - ux * 7 - nx * 3).toFixed(1) + ',' + (ay - uy * 7 - ny * 3).toFixed(1) + ' ' + ax + ',' + ay +
+  function leaderHead(type, ax, ay, cx, cy) {
+    var dx = ax - cx, dy = ay - cy, L = Math.hypot(dx, dy) || 1, ux = dx / L, uy = dy / L, nx = -uy, ny = ux;
+    if (type === 'dot') return '<circle cx="' + ax.toFixed(1) + '" cy="' + ay.toFixed(1) + '" r="2.4" fill="#000"/>';
+    if (type === 'area') {   // open (unfilled) arrowhead
+      return '<polyline points="' + (ax - ux * 7 - nx * 3).toFixed(1) + ',' + (ay - uy * 7 - ny * 3).toFixed(1) + ' ' + ax.toFixed(1) + ',' + ay.toFixed(1) +
         ' ' + (ax - ux * 7 + nx * 3).toFixed(1) + ',' + (ay - uy * 7 + ny * 3).toFixed(1) + '" fill="none" stroke="#000" stroke-width="0.9"/>';
     }
-    return '<polygon points="' + ax + ',' + ay + ' ' + (ax - ux * 6.5 - nx * 2.4).toFixed(1) + ',' + (ay - uy * 6.5 - ny * 2.4).toFixed(1) +
+    return '<polygon points="' + ax.toFixed(1) + ',' + ay.toFixed(1) + ' ' + (ax - ux * 6.5 - nx * 2.4).toFixed(1) + ',' + (ay - uy * 6.5 - ny * 2.4).toFixed(1) +
       ' ' + (ax - ux * 6.5 + nx * 2.4).toFixed(1) + ',' + (ay - uy * 6.5 + ny * 2.4).toFixed(1) + '" fill="#000"/>';
+  }
+  // Shared callout renderer: tip and boxTL already in sheet coords (panel-rotated if needed).
+  function calloutSVG(co, tip, boxTL, sel, interactive) {
+    var sz = coBoxSize(co), bw = sz.w, bh = sz.h, bx = boxTL[0], by = boxTL[1], cx = bx + bw / 2, cy = by + bh / 2, tx = tip[0], ty = tip[1];
+    var an = rectBorderPoint(bx, by, bw, bh, tx, ty);
+    var g = ['<g class="pl-co" data-cid="' + co.cid + '">'];
+    g.push('<line x1="' + an.x.toFixed(1) + '" y1="' + an.y.toFixed(1) + '" x2="' + tx.toFixed(1) + '" y2="' + ty.toFixed(1) + '" stroke="#000" stroke-width="0.8"/>');
+    g.push(leaderHead(co.type, tx, ty, cx, cy));
+    g.push('<rect class="pl-co-box" x="' + bx.toFixed(1) + '" y="' + by.toFixed(1) + '" width="' + bw + '" height="' + bh + '" fill="#fff" stroke="#000" stroke-width="' + (sel ? 1.1 : 0.8) + '"' + (sel ? ' stroke-dasharray="3 1.5"' : '') + (interactive ? ' style="cursor:move"' : '') + '/>');
+    sz.lines.forEach(function (ln, i) {
+      g.push('<text x="' + (bx + CO_PAD).toFixed(1) + '" y="' + (by + CO_PAD + CO_FS + i * CO_LH).toFixed(1) + '" font-family="' + EFLFONT + '" font-size="' + CO_FS + '" style="pointer-events:none">' + esc(ln) + '</text>');
+    });
+    if (sel && interactive) g.push('<rect class="pl-co-tip" x="' + (tx - 3).toFixed(1) + '" y="' + (ty - 3).toFixed(1) + '" width="6" height="6" fill="#2E86DE" stroke="#fff" stroke-width="0.7" style="cursor:crosshair"/>');
+    g.push('</g>');
+    return g.join('');
+  }
+  // Migrate a legacy callout (sheet-coord only) to a geographic anchor, using a {fwd,inv} proj.
+  function ensureCoGeo(co, proj) {
+    var changed = false;
+    if (!isFinite(co.lat) && isFinite(co.tx)) { var t = proj.inv(co.tx, co.ty); co.lat = t[0]; co.lng = t[1]; changed = true; }
+    if (!isFinite(co.blat) && isFinite(co.bx)) { var b = proj.inv(co.bx, co.by); co.blat = b[0]; co.blng = b[1]; changed = true; }
+    return changed;
   }
   function drawCallouts() {
     var layer = document.getElementById('pl-colayer'); if (!layer) return;
     if (!S.selId) { layer.innerHTML = ''; return; }
+    var s = S.sections.find(function (x) { return x.id === S.selId; });
+    var proj = s ? computeProj(s) : null; if (!proj) { layer.innerHTML = ''; return; }
+    var migrated = false;
     var out = S.callouts.map(function (co) {
-      var sz = coBoxSize(co), bw = sz.w, bh = sz.h, cx = co.bx + bw / 2, cy = co.by + bh / 2;
-      var an = rectBorderPoint(co.bx, co.by, bw, bh, co.tx, co.ty);
-      var sel = S.selCallout === co.cid;
-      var g = ['<g class="pl-co" data-cid="' + co.cid + '">'];
-      g.push('<line x1="' + an.x.toFixed(1) + '" y1="' + an.y.toFixed(1) + '" x2="' + co.tx.toFixed(1) + '" y2="' + co.ty.toFixed(1) + '" stroke="#000" stroke-width="0.8"/>');
-      g.push(leaderHead(co, cx, cy));
-      g.push('<rect class="pl-co-box" x="' + co.bx + '" y="' + co.by + '" width="' + bw + '" height="' + bh + '" fill="#fff" stroke="#000" stroke-width="' + (sel ? 1.1 : 0.8) + '"' + (sel ? ' stroke-dasharray="3 1.5"' : '') + ' style="cursor:move"/>');
-      sz.lines.forEach(function (ln, i) {
-        g.push('<text x="' + (co.bx + CO_PAD) + '" y="' + (co.by + CO_PAD + CO_FS + i * CO_LH) + '" font-family="' + EFLFONT + '" font-size="' + CO_FS + '" style="pointer-events:none">' + esc(ln) + '</text>');
-      });
-      if (sel) g.push('<rect class="pl-co-tip" x="' + (co.tx - 3) + '" y="' + (co.ty - 3) + '" width="6" height="6" fill="#2E86DE" stroke="#fff" stroke-width="0.7" style="cursor:crosshair"/>');
-      g.push('</g>');
-      return g.join('');
+      if (ensureCoGeo(co, proj)) migrated = true;
+      var tip, box;
+      if (co._dragging) { tip = [co.tx, co.ty]; box = [co.bx, co.by]; }   // live drag uses sheet coords
+      else { tip = proj.fwd(co.lat, co.lng); box = proj.fwd(co.blat, co.blng); co.tx = tip[0]; co.ty = tip[1]; co.bx = box[0]; co.by = box[1]; }
+      return calloutSVG(co, tip, box, S.selCallout === co.cid, true);
     });
     layer.innerHTML = out.join('');
+    if (migrated) saveCallouts();
     Array.prototype.forEach.call(layer.querySelectorAll('.pl-co'), function (gEl) {
       var cid = gEl.getAttribute('data-cid');
       var box = gEl.querySelector('.pl-co-box'), tip = gEl.querySelector('.pl-co-tip');
@@ -891,6 +939,7 @@
     S.selCallout = cid;
     var co = S.callouts.find(function (c) { return c.cid === cid; }); if (!co) { drawCallouts(); return; }
     var start = svgPt(e), obx = co.bx, oby = co.by, otx = co.tx, oty = co.ty, moved = false;
+    co._dragging = what;
     function mv(ev) {
       var p = svgPt(ev), dx = p.x - start.x, dy = p.y - start.y;
       if (Math.abs(dx) + Math.abs(dy) > 0.6) moved = true;
@@ -899,6 +948,12 @@
     }
     function up() {
       document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up);
+      delete co._dragging;
+      var s = S.sections.find(function (x) { return x.id === S.selId; }), proj = s && computeProj(s);
+      if (proj) {                                     // bake the drag back into the geographic anchor
+        if (what === 'box') { var b = proj.inv(co.bx, co.by); co.blat = b[0]; co.blng = b[1]; }
+        else { var t = proj.inv(co.tx, co.ty); co.lat = t[0]; co.lng = t[1]; }
+      }
       drawCallouts(); saveCallouts();
       if (!moved) openCalloutEditor(cid);
     }
@@ -911,8 +966,10 @@
     function once(e) {
       svg.removeEventListener('click', once); svg.style.cursor = ''; S.addMode = false;
       var p = svgPt(e), cid = 'co' + Date.now();
-      var co = { cid: cid, text: 'New callout', tx: p.x, ty: p.y,
-                 bx: Math.max(56, Math.min(1110, p.x - 120)), by: Math.max(60, Math.min(686, p.y - 46)), type: 'arrow' };
+      var bxp = Math.max(56, Math.min(1110, p.x - 120)), byp = Math.max(60, Math.min(686, p.y - 46));
+      var s = S.sections.find(function (x) { return x.id === S.selId; }), proj = s && computeProj(s);
+      var co = { cid: cid, text: 'New callout', type: 'arrow', tx: p.x, ty: p.y, bx: bxp, by: byp };
+      if (proj) { var t = proj.inv(p.x, p.y), b = proj.inv(bxp, byp); co.lat = t[0]; co.lng = t[1]; co.blat = b[0]; co.blng = b[1]; }
       S.callouts.push(co); S.selCallout = cid; drawCallouts(); saveCallouts(); openCalloutEditor(cid);
     }
     if (svg) svg.addEventListener('click', once);
@@ -973,7 +1030,18 @@
     var pw = PWIN.x1 - PWIN.x0, ph = PWIN.y1 - PWIN.y0;
     var ppf = 72 / planScale(Math.max(((maxX - minX) || 1) / pw, ((maxY - minY) || 1) / ph) * 72 / 0.9);
     var cxf = (minX + maxX) / 2, cyf = (minY + maxY) / 2, mx = (PWIN.x0 + PWIN.x1) / 2, my = (PWIN.y0 + PWIN.y1) / 2;
-    return function (lat, lng) { return [mx + (lng * FT_PER_DEG * kx - cxf) * ppf, my - (lat * FT_PER_DEG - cyf) * ppf]; };
+    return {
+      fwd: function (lat, lng) { return [mx + (lng * FT_PER_DEG * kx - cxf) * ppf, my - (lat * FT_PER_DEG - cyf) * ppf]; },
+      inv: function (x, y) { return [((my - y) / ppf + cyf) / FT_PER_DEG, ((x - mx) / ppf + cxf) / (FT_PER_DEG * kx)]; }
+    };
+  }
+  // Forward projection for a composed panel's fit (lat/lng -> pre-rotation sheet pt).
+  function fitFwd(fit, lat, lng) { return [fit.mx + (lng * FT_PER_DEG * fit.kx - fit.cxf) * fit.ppf, fit.my - (lat * FT_PER_DEG - fit.cyf) * fit.ppf]; }
+  // Rotate a sheet point about (cx,cy) by deg (to match a panel's rotate() group while keeping text upright).
+  function rotatePt(p, cx, cy, deg) {
+    if (!deg) return [p[0], p[1]];
+    var r = deg * Math.PI / 180, c = Math.cos(r), s = Math.sin(r), dx = p[0] - cx, dy = p[1] - cy;
+    return [cx + dx * c - dy * s, cy + dx * s + dy * c];
   }
   function initImportCallouts() {
     var btn = $('pl-co-import'), inp = $('pl-co-imp-file');
@@ -991,12 +1059,13 @@
       if (!sec) { unmatched.push(rid); return Promise.resolve(); }
       var proj = computeProj(sec); if (!proj) return Promise.resolve();
       var cos = (routes[rid] || []).filter(function (c) { return isFinite(c.lat) && isFinite(c.lng); }).map(function (c, i) {
-        var tip = proj(c.lat, c.lng), dx = (c.side === 'R') ? 90 : -120;
+        var tip = proj.fwd(c.lat, c.lng), dx = (c.side === 'R') ? 90 : -120;
+        var bxp = Math.max(56, Math.min(1110, tip[0] + dx)), byp = Math.max(60, Math.min(686, tip[1] - 40)), bll = proj.inv(bxp, byp);
         placed++;
         return { cid: 'im' + Date.now() + '_' + i + '_' + Math.random().toString(36).slice(2, 6),
                  text: c.text || '', type: c.type || 'arrow',
-                 tx: Math.round(tip[0] * 10) / 10, ty: Math.round(tip[1] * 10) / 10,
-                 bx: Math.round(Math.max(56, Math.min(1110, tip[0] + dx))), by: Math.round(Math.max(60, Math.min(686, tip[1] - 40))) };
+                 lat: c.lat, lng: c.lng, blat: bll[0], blng: bll[1],
+                 tx: Math.round(tip[0] * 10) / 10, ty: Math.round(tip[1] * 10) / 10, bx: Math.round(bxp), by: Math.round(byp) };
       });
       var key = coKey(S.ftrPark || S.park, rid);
       return readCallouts(S.ftrPark || S.park, rid).then(function (ex) {
@@ -1010,6 +1079,8 @@
       });
     });
     Promise.all(jobs).then(function () {
+      rids.forEach(function (r) { delete S.coCache[r]; });   // force composer to re-read imported routes
+      if (S.layout && S.layout !== '1') renderComposedSheet();
       if (S.selId) { var s = S.sections.find(function (x) { return x.id === S.selId; });
         if (s) readCallouts(S.ftrPark || S.park, identOf(s)).then(function (c) { S.callouts = c; drawCallouts(); }); }
       alert('Imported ' + placed + ' callout(s) across ' + (rids.length - unmatched.length) + ' route(s).' +
