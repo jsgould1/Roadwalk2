@@ -100,7 +100,7 @@
 
   // ---- state ----------------------------------------------------------------
   var S = { park: '', sections: [], counts: {}, selId: null, map: null,
-            baseLayer: null, geoLayer: null, c6: {}, c7: {}, widthExag: 3, widthSrc: '',
+            baseLayer: null, geoLayer: null, c6: {}, c7: {}, widthExag: 1, widthSrc: '',
             ftrPark: '', ftrFiles: [],
             callouts: [], selCallout: null, addMode: false,
             layout: '1', panels: [], activePanel: 0, stripN: 2, coCache: {} };
@@ -319,23 +319,25 @@
   // Build a varying-width pavement polygon from centerline sheet-points + width
   // samples. `ppf` = points per foot; width is exaggerated by S.widthExag so a
   // ~10 ft road reads at plan scale (schematic), with a floor so it never vanishes.
+  // Pavement band = the centerline stroked at the paved width (constant offset, like the EFL CARL set):
+  // a black edge stroke under a gray fill stroke, with a green centerline on top. Smooth round joins,
+  // no vertex-offset wobble or miter spikes.
   function ribbon(P, samples, ppf) {
-    var n = P.length, cum = [0], i;
-    for (i = 1; i < n; i++) cum[i] = cum[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]);
-    var total = cum[n - 1] || 1;
-    var begMp = samples[0].beg, span = (samples[samples.length - 1].end - begMp) || 1;
-    function wAt(mp) { var w = samples[0].w, j; for (j = 0; j < samples.length; j++) { if (mp >= samples[j].beg) w = samples[j].w; else break; } return w; }
-    var left = [], right = [];
-    for (i = 0; i < n; i++) {
-      var a = P[Math.max(0, i - 1)], b = P[Math.min(n - 1, i + 1)];
-      var dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1;
-      var nx = -dy / L, ny = dx / L;                                  // unit normal
-      var half = Math.max(1.4, (wAt(begMp + (cum[i] / total) * span) / 2) * S.widthExag * ppf);
-      left.push([(P[i][0] + nx * half).toFixed(1), (P[i][1] + ny * half).toFixed(1)]);
-      right.push([(P[i][0] - nx * half).toFixed(1), (P[i][1] - ny * half).toFixed(1)]);
-    }
-    var poly = left.concat(right.reverse()).map(function (q) { return q[0] + ',' + q[1]; }).join(' ');
-    return '<polygon points="' + poly + '" fill="#d9d9d9" stroke="#000" stroke-width="0.9"/>';
+    var i, byw = {}; samples.forEach(function (s) { var k = Math.round(s.w * 10) / 10; byw[k] = (byw[k] || 0) + (s.end - s.beg); });
+    var w = parseFloat(Object.keys(byw).sort(function (a, b) { return byw[b] - byw[a]; })[0]) || 10;
+    var sw = Math.max(2.4, w * (S.widthExag || 1) * ppf);
+    var d = 'M' + P.map(function (p) { return p[0].toFixed(1) + ' ' + p[1].toFixed(1); }).join(' L');
+    var cl = P.map(function (p) { return p[0].toFixed(1) + ',' + p[1].toFixed(1); }).join(' ');
+    return '<path d="' + d + '" fill="none" stroke="#000" stroke-width="' + (sw + 1.7).toFixed(1) + '" stroke-linejoin="round" stroke-linecap="round"/>' +
+      '<path d="' + d + '" fill="none" stroke="#d9d9d9" stroke-width="' + sw.toFixed(1) + '" stroke-linejoin="round" stroke-linecap="round"/>' +
+      '<polyline points="' + cl + '" fill="none" stroke="#000" stroke-width="0.9"/>';   // black centerline
+  }
+  // Predominant paved width (ft) from width samples, for the LENGTH/WIDTH note.
+  function pavedWidthFt(route) {
+    var ws = widthSamples(route); if (!ws.samples.length) return null;
+    var byw = {}; ws.samples.forEach(function (s) { var k = Math.round(s.w * 10) / 10; byw[k] = (byw[k] || 0) + (s.end - s.beg); });
+    var best = null, bl = -1; Object.keys(byw).forEach(function (k) { if (byw[k] > bl) { bl = byw[k]; best = parseFloat(k); } });
+    return best;
   }
   function setBase(kind) {
     if (S.baseLayer) { S.map.removeLayer(S.baseLayer); S.baseLayer = null; }
@@ -448,6 +450,41 @@
     return d;
   }
   function fmtSta(ft) { var v = Math.round(ft); return (Math.floor(v / 100)) + '+' + ('0' + (v % 100)).slice(-2); }
+  var STA_IVS = [25, 50, 100, 200, 250, 500, 1000, 2000, 5000];
+  // Station ticks + labels along a centerline (sheetPts already projected). begFt = station at sheetPts[0].
+  function stationMarks(sheetPts, ppf, begFt) {
+    if (!sheetPts || sheetPts.length < 2) return '';
+    var iv = STA_IVS[0]; for (var c = 0; c < STA_IVS.length; c++) { iv = STA_IVS[c]; if (iv * ppf >= 90) break; }
+    var out = [], distPt = 0, markFt = Math.ceil((begFt - 1e-6) / iv) * iv, tk = 9, fs = 8;
+    for (var i = 1; i < sheetPts.length; i++) {
+      var a = sheetPts[i - 1], b = sheetPts[i], dx = b[0] - a[0], dy = b[1] - a[1], segPt = Math.hypot(dx, dy) || 1e-9;
+      var aFt = begFt + distPt / ppf, bFt = aFt + segPt / ppf, ux = dx / segPt, uy = dy / segPt, nx = -uy, ny = ux;
+      while (markFt <= bFt + 1e-6) {
+        if (markFt >= aFt - 1e-6) {
+          var t = (markFt - aFt) / ((bFt - aFt) || 1), px = a[0] + dx * t, py = a[1] + dy * t;
+          out.push('<line x1="' + (px - nx * tk).toFixed(1) + '" y1="' + (py - ny * tk).toFixed(1) + '" x2="' + (px + nx * tk).toFixed(1) + '" y2="' + (py + ny * tk).toFixed(1) + '" stroke="#16315E" stroke-width="1"/>');
+          out.push('<g transform="translate(' + (px + nx * (tk + 5)).toFixed(1) + ',' + (py + ny * (tk + 5)).toFixed(1) + ')">' +
+            '<text x="0" y="2.6" font-family="' + EFLFONT + '" font-size="' + fs + '" text-anchor="middle" fill="#16315E" stroke="#fff" stroke-width="1.3" paint-order="stroke">' + fmtSta(markFt) + '</text></g>');
+        }
+        markFt += iv;
+      }
+      distPt += segPt;
+    }
+    return out.join('');
+  }
+  // Thin grey centerlines of the OTHER roadway routes, projected by fwd(lat,lng)->[x,y] (context/adjacency).
+  function adjacentLinework(curId, fwd) {
+    var out = [];
+    (S.sections || []).forEach(function (o) {
+      if (o.id === curId || isArea(o)) return;
+      var lls = toLatLngs(o.alignment); if (lls.length < 2) return;
+      var pstr = lls.map(function (p) { var q = fwd(p[0], p[1]); return q[0].toFixed(1) + ',' + q[1].toFixed(1); }).join(' ');
+      out.push('<polyline points="' + pstr + '" fill="none" stroke="#8a93a0" stroke-width="0.7" stroke-dasharray="3 2"/>');
+      var m = lls[Math.floor(lls.length / 2)], mp = fwd(m[0], m[1]);
+      out.push(svT(mp[0], mp[1] - 2, identOf(o), 3.8, 'middle'));
+    });
+    return out.join('');
+  }
   // Fit a route into a rect; scOverride/centerOverride apply per-panel zoom/pan.
   function projectFit(lls, inX0, inY0, inX1, inY1, scOverride, centerOverride) {
     var lat0 = lls.reduce(function (a, p) { return a + p[0]; }, 0) / lls.length;
@@ -470,7 +507,7 @@
   function aerialTag(fit, inX0, inY0, pw, ph) {
     var lng0 = fit.cxf / (FT_PER_DEG * fit.kx), lat0d = fit.cyf / FT_PER_DEG;
     var dLng = (pw / 2 / fit.ppf) / (FT_PER_DEG * fit.kx), dLat = (ph / 2 / fit.ppf) / FT_PER_DEG;
-    var aw = Math.min(1500, Math.round(pw * 2.2)), ah = Math.round(aw * ph / pw);
+    var aw = Math.min(1500, Math.round(pw * 2.2)), ah = Math.max(1, Math.round(aw * (ph * fit.kx) / pw));
     var abox = [(lng0 - dLng).toFixed(7), (lat0d - dLat).toFixed(7), (lng0 + dLng).toFixed(7), (lat0d + dLat).toFixed(7)].join(',');
     var url = 'https://services.nconemap.gov/secure/rest/services/Imagery/Orthoimagery_Latest/ImageServer/exportImage'
       + '?bbox=' + abox + '&bboxSR=4326&imageSR=4326&size=' + aw + ',' + ah + '&format=png&f=image';
@@ -521,7 +558,9 @@
       if (seg.s > 0.0001) ml += mlf(0, 1, seg.s * fullFt);
       if (seg.e < 0.9999) ml += mlf(fit.sheetPts.length - 1, fit.sheetPts.length - 2, seg.e * fullFt);
     }
-    e.push('<g clip-path="url(#' + cid + ')"><g transform="rotate(' + rot + ' ' + mx + ' ' + my + ')">' + aer + shape + ml + '</g></g>');
+    var adj = adjacentLinework(s.id, function (lat, lng) { return fitFwd(fit, lat, lng); });
+    var sta = isArea(s) ? '' : stationMarks(fit.sheetPts, fit.ppf, ((s.mp_start || 0) * 5280) + (seg ? seg.s * fullFt : 0));
+    e.push('<g clip-path="url(#' + cid + ')"><g transform="rotate(' + rot + ' ' + mx + ' ' + my + ')">' + aer + adj + shape + sta + ml + '</g></g>');
     // north arrow (rotates to keep pointing true north), top-right
     var nx = R.x1 - 14, ny = R.y0 + 32;
     e.push('<g transform="rotate(' + rot + ' ' + nx + ' ' + ny + ')">' +
@@ -536,14 +575,28 @@
     // callouts for this route, re-projected into the panel (upright text, rotated anchors, clipped to panel)
     var cos = S.coCache[route] || [];
     if (cos.length) {
-      var pj = null, coOut = [];
-      cos.forEach(function (co) {
-        if (!isFinite(co.lat) || !isFinite(co.blat)) { pj = pj || computeProj(s); if (pj) ensureCoGeo(co, pj); }
-        if (!isFinite(co.lat) || !isFinite(co.blat)) return;
+      var pj = null, items = [];
+      cos.forEach(function (co) {                         // project tips; auto-fan boxes into panel columns
+        if (!isFinite(co.lat)) { pj = pj || computeProj(s); if (pj) ensureCoGeo(co, pj); }
+        if (!isFinite(co.lat)) return;
         var t = rotatePt(fitFwd(fit, co.lat, co.lng), mx, my, rot);
-        var b = rotatePt(fitFwd(fit, co.blat, co.blng), mx, my, rot);
-        coOut.push(calloutSVG(co, t, b, false, false));
+        if (t[0] < R.x0 - 25 || t[0] > R.x1 + 25 || t[1] < R.y0 - 25 || t[1] > R.y1 + 25) return;  // tip off-panel
+        items.push({ co: co, t: t });
       });
+      var midx = (R.x0 + R.x1) / 2, Lc = [], Rc = [], coOut = [];
+      items.sort(function (a, b) { return a.t[1] - b.t[1]; }).forEach(function (it) { (it.t[0] < midx ? Lc : Rc).push(it); });
+      function place(list, side) {
+        list.sort(function (a, b) { return a.t[1] - b.t[1]; });
+        var prevB = R.y0 + 14;
+        list.forEach(function (it) {
+          var sz = coBoxSize(it.co), bx = side === 'L' ? (R.x0 + 4) : (R.x1 - 4 - sz.w);
+          var by = Math.max(prevB, it.t[1] - sz.h / 2);
+          if (by + sz.h > R.y1 - 6) return;
+          coOut.push(calloutSVG(it.co, it.t, [bx, by], false, false));
+          prevB = by + sz.h + 4;
+        });
+      }
+      place(Lc, 'L'); place(Rc, 'R');
       if (coOut.length) e.push('<g clip-path="url(#' + cid + ')">' + coOut.join('') + '</g>');
     }
   }
@@ -663,11 +716,15 @@
         // returns empty outside NC — TN/KY get no raster until we add a source).
         var lng0 = cxf / (FT_PER_DEG * kx), lat0d = cyf / FT_PER_DEG;
         var dLng = (pw / 2 / ppf) / (FT_PER_DEG * kx), dLat = (ph / 2 / ppf) / FT_PER_DEG;
-        var aw = Math.min(1700, Math.round(pw * 2.4)), ah = Math.round(aw * ph / pw);
+        // Image pixel aspect MUST equal the bbox's degree aspect (lat:lng scaled by kx=cos lat),
+        // or the ImageServer expands the bbox and the aerial drifts off the geometry.
+        var aw = Math.min(1700, Math.round(pw * 2.4)), ah = Math.max(1, Math.round(aw * (ph * kx) / pw));
         var abox = [(lng0 - dLng).toFixed(7), (lat0d - dLat).toFixed(7), (lng0 + dLng).toFixed(7), (lat0d + dLat).toFixed(7)].join(',');
         var aURL = 'https://services.nconemap.gov/secure/rest/services/Imagery/Orthoimagery_Latest/ImageServer/exportImage'
           + '?bbox=' + abox + '&bboxSR=4326&imageSR=4326&size=' + aw + ',' + ah + '&format=png&f=image';
         clip.push('<image href="' + aURL + '" x="' + PWIN.x0 + '" y="' + PWIN.y0 + '" width="' + pw + '" height="' + ph + '" opacity="0.55" preserveAspectRatio="none"/>');
+        var fwd1 = function (lat, lng) { return [mx + (lng * FT_PER_DEG * kx - cxf) * ppf, my - (lat * FT_PER_DEG - cyf) * ppf]; };
+        clip.push(adjacentLinework(s.id, fwd1));             // adjacent roadway linework (context)
         if (isArea(s)) {
           clip.push('<polygon points="' + sp + '" fill="#8aa0b533" stroke="#000" stroke-width="1.4"/>');
         } else {
@@ -676,6 +733,7 @@
           clip.push((ws.samples.length && sheetPts.length > 1)
             ? ribbon(sheetPts, ws.samples, ppf)
             : '<polyline points="' + sp + '" fill="none" stroke="#000" stroke-width="2"/>');
+          clip.push(stationMarks(sheetPts, ppf, (s.mp_start || 0) * 5280));   // stations + intervals
         }
         clip.push('</g>');
         e.push(clip.join(''));
@@ -691,9 +749,18 @@
         }
         [0, 2, 4].forEach(function (j) { e.push(svT(bx + seg * j, by - 3, String(sc * j / 2), 6, 'middle')); });
         e.push(svT(bx + 72, by + 12, 'SCALE IN FEET    1" = ' + sc + '\'  (11x17)' + (overview ? '   (OVERVIEW)' : ''), 6, 'middle'));
-        if (!isArea(s) && S.widthSrc) e.push(svT(bx + 72, by + 22,
-          'PAVEMENT WIDTH: RIP ' + (S.widthSrc === 'C7' ? 'CYCLE 7' : 'CYCLE 6') + ' @ 0.02 MI' +
-          (S.widthExag !== 1 ? '   (WIDTH ×' + S.widthExag + ', SCHEMATIC)' : ''), 5, 'middle'));
+        // LENGTH / PAVED WIDTH / SHAPE / AERIAL notes (EFL CARL-set style)
+        var noteY = by + 22, cyc = (S.widthSrc === 'C7' ? 'CYCLE 7' : 'CYCLE 6');
+        if (!isArea(s)) {
+          var lenFt = routeLengthFt(lls), pw2 = pavedWidthFt(route);
+          e.push(svT(474, noteY, 'LENGTH: ' + (lenFt / 5280).toFixed(3) + ' MI (' + Math.round(lenFt) + ' FT)' +
+            (pw2 ? ('    PAVED WIDTH: ' + pw2.toFixed(1) + ' FT (RIP ' + cyc + ')') : '') +
+            (S.widthExag !== 1 ? '   (WIDTH ×' + S.widthExag + ', SCHEMATIC)' : ''), 6, 'start', true));
+          e.push(svT(474, noteY + 9, 'SHAPE: FHWA RIP CYCLE 7 CENTERLINE OFFSET TO THE PAVED WIDTH SHOWN.  NOT A FIELD SURVEY.', 4.6, 'start'));
+          e.push(svT(474, noteY + 17, 'AERIAL: NC ONEMAP ORTHOIMAGERY.', 4.6, 'start'));
+        } else {
+          e.push(svT(474, noteY, 'AREA: ' + (s.area_sqft ? (Math.round(s.area_sqft).toLocaleString() + ' SF') : '—') + '    SHAPE: FHWA RIP CYCLE 7 PARKING POLYGON.', 6, 'start', true));
+        }
       } else {
         e.push(svT(614, 360, 'No geometry for this route.', 10, 'middle'));
       }
@@ -1008,13 +1075,35 @@
     document.getElementById('pl-co-done').onclick = function () { closeCalloutEditor(); saveCallouts(); };
   }
   function closeCalloutEditor() { var ed = document.getElementById('pl-co-editor'); if (ed) ed.style.display = 'none'; }
+  // Fan callouts into clean left/right columns (boxes at the plan-window edges, leaders to each tip).
+  function arrangeCallouts() {
+    if (!S.selId || !S.callouts.length) return;
+    var s = S.sections.find(function (x) { return x.id === S.selId; }), proj = s && computeProj(s); if (!proj) return;
+    S.callouts.forEach(function (c) { ensureCoGeo(c, proj); var t = proj.fwd(c.lat, c.lng); c.tx = t[0]; c.ty = t[1]; });
+    var mid = (PWIN.x0 + PWIN.x1) / 2, L = [], R = [];
+    S.callouts.forEach(function (c) { (c.tx < mid ? L : R).push(c); });
+    function col(list, side) {
+      list.sort(function (a, b) { return a.ty - b.ty; });
+      var prevBottom = PWIN.y0 + 4;
+      list.forEach(function (c) {
+        var sz = coBoxSize(c), bx = side === 'L' ? (PWIN.x0 + 8) : (PWIN.x1 - 8 - sz.w);
+        var by = Math.min(PWIN.y1 - 4 - sz.h, Math.max(prevBottom, c.ty - sz.h / 2));   // beside its tip, no overlap
+        c.bx = bx; c.by = by; var b = proj.inv(bx, by); c.blat = b[0]; c.blng = b[1];
+        prevBottom = by + sz.h + 4;
+      });
+    }
+    col(L, 'L'); col(R, 'R');
+    drawCallouts(); saveCallouts();
+  }
   function initCallouts() {
     var add = $('pl-co-add'); if (add) add.addEventListener('click', enterAddCallout);
+    var tidy = $('pl-co-tidy'); if (tidy) tidy.addEventListener('click', arrangeCallouts);
     var svg = $('pl-sheet');
     if (svg) svg.addEventListener('click', function (e) {
       if (S.addMode) return;
       if (!e.target.closest || !e.target.closest('.pl-co')) { S.selCallout = null; closeCalloutEditor(); drawCallouts(); }
     });
+    window.__plansArrange = arrangeCallouts;   // callable for scripted first-pass tidy
   }
 
   // ---- import callouts (from the offline FTR-extraction JSON) ----------------
