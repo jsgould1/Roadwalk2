@@ -103,7 +103,7 @@
             baseLayer: null, geoLayer: null, c6: {}, c7: {}, widthExag: 3, widthSrc: '',
             ftrPark: '', ftrFiles: [],
             callouts: [], selCallout: null, addMode: false,
-            layout: '1', panels: [], activePanel: 0 };
+            layout: '1', panels: [], activePanel: 0, stripN: 2 };
 
   function $(id) { return document.getElementById(id); }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
@@ -143,8 +143,8 @@
     // restore any saved composed sheet for this park
     readComposition(S.ftrPark).then(function (comp) {
       if (comp && comp.layout && comp.layout !== '1' && comp.panels && comp.panels.length) {
-        S.layout = comp.layout; S.panels = comp.panels; S.activePanel = 0;
-        var ls = $('pl-layout'); if (ls) ls.value = S.layout;
+        S.layout = comp.layout; S.stripN = comp.stripN || 2; S.panels = comp.panels; S.activePanel = 0;
+        var ls = $('pl-layout'); if (ls && comp.layout !== 'strip') ls.value = S.layout;
         renderComposedSheet();
       }
     });
@@ -181,6 +181,23 @@
       }
       saveComposition();
     });
+    var spl = $('pl-split');
+    if (spl) spl.addEventListener('change', function () {
+      var n = parseInt(spl.value, 10); spl.value = '';
+      if (!(n >= 2)) return;
+      var rid = null;
+      if (S.layout !== '1' && S.panels[S.activePanel]) rid = panelObj(S.panels[S.activePanel]).routeId;
+      else if (S.selId) rid = S.selId;
+      splitRouteStrip(rid, n);
+    });
+  }
+  // Split one route into n stacked station-windows (strip) with match lines.
+  function splitRouteStrip(routeId, n) {
+    if (!routeId) { alert('Pick a route first (select it, or put it in a panel), then split.'); return; }
+    S.layout = 'strip'; S.stripN = n; S.activePanel = 0; S.panels = [];
+    for (var i = 0; i < n; i++) S.panels[i] = { routeId: routeId, seg: { s: i / n, e: (i + 1) / n }, view: null };
+    var ls = $('pl-layout'); if (ls) ls.value = '1';   // strip isn't a layout-menu entry
+    renderComposedSheet(); saveComposition();
   }
   function initParkSelector() {
     var sel = $('pl-park-sel');
@@ -408,8 +425,29 @@
     if (layout === '3h') { var cw = (W - 2 * g) / 3; return [0, 1, 2].map(function (i) { return { x0: A.x0 + i * (cw + g), y0: A.y0, x1: A.x0 + i * (cw + g) + cw, y1: A.y1 }; }); }
     if (layout === '2x2') return [{ x0: A.x0, y0: A.y0, x1: mx - g / 2, y1: my - g / 2 }, { x0: mx + g / 2, y0: A.y0, x1: A.x1, y1: my - g / 2 },
                                   { x0: A.x0, y0: my + g / 2, x1: mx - g / 2, y1: A.y1 }, { x0: mx + g / 2, y0: my + g / 2, x1: A.x1, y1: A.y1 }];
+    if (layout === 'strip') { var n = S.stripN || 2, rh = (A.y1 - A.y0 - (n - 1) * g) / n, out = []; for (var k = 0; k < n; k++) out.push({ x0: A.x0, y0: A.y0 + k * (rh + g), x1: A.x1, y1: A.y0 + k * (rh + g) + rh }); return out; }
     return [A];
   }
+  // Sub-polyline of an alignment between two cumulative-length fractions (0..1).
+  function sliceAlignment(lls, sFrac, eFrac) {
+    if (lls.length < 2) return lls;
+    var cum = [0], i, d = 0;
+    for (i = 1; i < lls.length; i++) { d += Math.hypot(lls[i][1] - lls[i - 1][1], lls[i][0] - lls[i - 1][0]); cum[i] = d; }
+    var total = cum[cum.length - 1] || 1, sL = sFrac * total, eL = eFrac * total;
+    function at(L) { for (var k = 1; k < cum.length; k++) { if (cum[k] >= L) { var t = (L - cum[k - 1]) / ((cum[k] - cum[k - 1]) || 1); return [lls[k - 1][0] + (lls[k][0] - lls[k - 1][0]) * t, lls[k - 1][1] + (lls[k][1] - lls[k - 1][1]) * t]; } } return lls[lls.length - 1]; }
+    var out = [at(sL)];
+    for (i = 0; i < cum.length; i++) if (cum[i] > sL + 1e-9 && cum[i] < eL - 1e-9) out.push(lls[i]);
+    out.push(at(eL));
+    return out;
+  }
+  // Total route length in feet (for stationing), from the alignment.
+  function routeLengthFt(lls) {
+    if (lls.length < 2) return 0;
+    var lat0 = lls.reduce(function (a, p) { return a + p[0]; }, 0) / lls.length, kx = Math.cos(lat0 * Math.PI / 180) || 1, d = 0;
+    for (var i = 1; i < lls.length; i++) d += Math.hypot((lls[i][1] - lls[i - 1][1]) * FT_PER_DEG * kx, (lls[i][0] - lls[i - 1][0]) * FT_PER_DEG);
+    return d;
+  }
+  function fmtSta(ft) { var v = Math.round(ft); return (Math.floor(v / 100)) + '+' + ('0' + (v % 100)).slice(-2); }
   // Fit a route into a rect; scOverride/centerOverride apply per-panel zoom/pan.
   function projectFit(lls, inX0, inY0, inX1, inY1, scOverride, centerOverride) {
     var lat0 = lls.reduce(function (a, p) { return a + p[0]; }, 0) / lls.length;
@@ -449,8 +487,10 @@
       e.push(svT((R.x0 + R.x1) / 2, (R.y0 + R.y1) / 2 + 11, active ? 'click a route in the list to add it' : 'click to select this panel', 6.5, 'middle'));
       return;
     }
-    var route = identOf(s), rname = s.name || '', lls = toLatLngs(s.alignment), view = pobj.view || {};
-    e.push(svT((R.x0 + R.x1) / 2, R.y0 + 12, route + (rname ? ('  ' + rname) : ''), 8, 'middle', true));
+    var route = identOf(s), rname = s.name || '', lls0 = toLatLngs(s.alignment), view = pobj.view || {};
+    var seg = pobj.seg, lls = seg ? sliceAlignment(lls0, seg.s, seg.e) : lls0, fullFt = routeLengthFt(lls0);
+    var staLabel = seg ? ('  (STA ' + fmtSta(seg.s * fullFt) + ' – ' + fmtSta(seg.e * fullFt) + ')') : '';
+    e.push(svT((R.x0 + R.x1) / 2, R.y0 + 12, route + (rname ? ('  ' + rname) : '') + staLabel, 8, 'middle', true));
     if (!lls.length) { e.push(svT((R.x0 + R.x1) / 2, (R.y0 + R.y1) / 2, 'No geometry', 8, 'middle')); return; }
     var inX0 = R.x0 + 6, inY0 = R.y0 + 18, inX1 = R.x1 - 6, inY1 = R.y1 - 24;
     var fit = projectFit(lls, inX0, inY0, inX1, inY1, view.sc, view.center);
@@ -459,10 +499,29 @@
     var sp = fit.sheetPts.map(function (q) { return q[0].toFixed(1) + ',' + q[1].toFixed(1); }).join(' ');
     var f = rot ? 1.5 : 1, aw0 = (inX1 - inX0) * f, ah0 = (inY1 - inY0) * f;   // expand aerial so rotation doesn't reveal gaps
     var aer = aerialTag({ kx: fit.kx, ppf: fit.ppf, cxf: fit.cxf, cyf: fit.cyf }, mx - aw0 / 2, my - ah0 / 2, aw0, ah0);
-    var shape = isArea(s)
-      ? '<polygon points="' + sp + '" fill="#8aa0b533" stroke="#000" stroke-width="1.2"/>'
-      : (function () { var ws = widthSamples(route); return (ws.samples.length && fit.sheetPts.length > 1) ? ribbon(fit.sheetPts, ws.samples, fit.ppf) : '<polyline points="' + sp + '" fill="none" stroke="#000" stroke-width="1.6"/>'; })();
-    e.push('<g clip-path="url(#' + cid + ')"><g transform="rotate(' + rot + ' ' + mx + ' ' + my + ')">' + aer + shape + '</g></g>');
+    var shape;
+    if (isArea(s)) shape = '<polygon points="' + sp + '" fill="#8aa0b533" stroke="#000" stroke-width="1.2"/>';
+    else {
+      var ws = widthSamples(route);
+      if (seg && ws.samples.length) {           // restrict pavement widths to this window's MP range
+        var b0 = ws.samples[0].beg, e0 = ws.samples[ws.samples.length - 1].end, span = (e0 - b0) || 1;
+        var wb = b0 + seg.s * span, we = b0 + seg.e * span;
+        ws = { src: ws.src, samples: ws.samples.filter(function (x) { return x.end > wb && x.beg < we; }).map(function (x) { return { beg: Math.max(x.beg, wb), end: Math.min(x.end, we), w: x.w }; }) };
+      }
+      shape = (ws.samples.length && fit.sheetPts.length > 1) ? ribbon(fit.sheetPts, ws.samples, fit.ppf) : '<polyline points="' + sp + '" fill="none" stroke="#000" stroke-width="1.6"/>';
+    }
+    var ml = '';
+    if (seg && fit.sheetPts.length > 1) {        // match lines at interior window cuts
+      var mlf = function (pi, ni, sta) {
+        var P = fit.sheetPts[pi], Q = fit.sheetPts[ni], dx = Q[0] - P[0], dy = Q[1] - P[1], Ln = Math.hypot(dx, dy) || 1;
+        var nx = -dy / Ln, ny = dx / Ln, len = Math.min(70, (inX1 - inX0) * 0.3);
+        return '<line x1="' + (P[0] - nx * len).toFixed(1) + '" y1="' + (P[1] - ny * len).toFixed(1) + '" x2="' + (P[0] + nx * len).toFixed(1) + '" y2="' + (P[1] + ny * len).toFixed(1) + '" stroke="#C0392B" stroke-width="1.2" stroke-dasharray="5 3"/>' +
+          svT(P[0] + (dx / Ln) * 3, P[1] + (dy / Ln) * 3, 'MATCH LINE  STA ' + fmtSta(sta), 5.5, 'middle', true);
+      };
+      if (seg.s > 0.0001) ml += mlf(0, 1, seg.s * fullFt);
+      if (seg.e < 0.9999) ml += mlf(fit.sheetPts.length - 1, fit.sheetPts.length - 2, seg.e * fullFt);
+    }
+    e.push('<g clip-path="url(#' + cid + ')"><g transform="rotate(' + rot + ' ' + mx + ' ' + my + ')">' + aer + shape + ml + '</g></g>');
     // north arrow (rotates to keep pointing true north), top-right
     var nx = R.x1 - 14, ny = R.y0 + 32;
     e.push('<g transform="rotate(' + rot + ' ' + nx + ' ' + ny + ')">' +
@@ -494,11 +553,12 @@
     if (S.layout === '1' || !pobj || !pobj._fit) { if (ed) ed.style.display = 'none'; return; }
     if (!ed) {
       ed = document.createElement('div'); ed.id = 'pl-panel-ctrl';
-      ed.style.cssText = 'position:fixed;z-index:9998;background:#16315E;color:#fff;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.35);padding:5px 7px;font:11px "IBM Plex Sans",system-ui;display:flex;gap:4px;align-items:center';
+      // match the Leaflet zoom-control look: white, hairline border, soft shadow
+      ed.style.cssText = 'position:fixed;z-index:9998;background:#fff;border:1px solid #bbb;border-radius:4px;box-shadow:0 1px 5px rgba(0,0,0,.4);padding:3px;font:11px "IBM Plex Sans",system-ui;color:#333;display:flex;gap:2px;align-items:center';
       document.body.appendChild(ed);
     }
-    function btn(id, t, title) { return '<button data-a="' + id + '" title="' + (title || '') + '" style="background:rgba(255,255,255,.14);color:#fff;border:0;border-radius:5px;padding:3px 6px;cursor:pointer;font:inherit">' + t + '</button>'; }
-    ed.innerHTML = '<span style="font:600 11px \'IBM Plex Mono\',monospace">1"=' + pobj._fit.sc + '\'</span>'
+    function btn(id, t, title) { return '<button data-a="' + id + '" title="' + (title || '') + '" style="background:#fff;color:#333;border:1px solid #ccc;border-radius:3px;min-width:24px;height:24px;padding:0 5px;cursor:pointer;font:600 13px \'IBM Plex Sans\',system-ui" onmouseover="this.style.background=\'#f4f4f4\'" onmouseout="this.style.background=\'#fff\'">' + t + '</button>'; }
+    ed.innerHTML = '<span style="font:600 11px \'IBM Plex Mono\',monospace;padding:0 4px;color:#16315E">1"=' + pobj._fit.sc + '\'</span>'
       + btn('zin', '−', 'Zoom in') + btn('zout', '+', 'Zoom out')
       + '<span style="opacity:.4">|</span>' + btn('rl', '↺', 'Rotate left') + btn('rr', '↻', 'Rotate right')
       + '<span style="opacity:.4">|</span>' + btn('pl', '◄', 'Pan') + btn('pu', '▲', 'Pan') + btn('pd', '▼', 'Pan') + btn('pr', '►', 'Pan')
@@ -636,8 +696,8 @@
   // Composed sheet (layout + panel assignments/views) per park.
   function saveComposition() {
     var park = S.ftrPark || S.park; if (!park) return;
-    var panels = (S.panels || []).map(function (p) { var o = panelObj(p); return o ? { routeId: o.routeId, view: o.view || null } : null; });
-    ftrDB().then(function (db) { try { db.transaction(SHEET_STORE, 'readwrite').objectStore(SHEET_STORE).put({ id: park, layout: S.layout, panels: panels }); } catch (e) {} });
+    var panels = (S.panels || []).map(function (p) { var o = panelObj(p); return o ? { routeId: o.routeId, view: o.view || null, seg: o.seg || null } : null; });
+    ftrDB().then(function (db) { try { db.transaction(SHEET_STORE, 'readwrite').objectStore(SHEET_STORE).put({ id: park, layout: S.layout, stripN: S.stripN, panels: panels }); } catch (e) {} });
   }
   function readComposition(park) {
     return ftrDB().then(function (db) {
