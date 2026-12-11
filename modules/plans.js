@@ -142,8 +142,12 @@
     return readParks().then(function (parks) {
       var sel = $('pl-park-sel'); if (!sel) return null;
       parks.sort(function (a, b) { return (a.park || '') < (b.park || '') ? -1 : 1; });
+      function label(p) {
+        var n = (p.name || p.park || '').trim(), code = (p.park || '').trim();
+        return (!n || n.toUpperCase().indexOf(code.toUpperCase()) === 0) ? (n || code) : (code + ' — ' + n);
+      }
       sel.innerHTML = parks.length
-        ? parks.map(function (p) { return '<option value="' + esc(p.park) + '">' + esc(p.park + (p.name && p.name !== p.park ? ' — ' + p.name : '')) + '</option>'; }).join('')
+        ? parks.map(function (p) { return '<option value="' + esc(p.park) + '">' + esc(label(p)) + '</option>'; }).join('')
         : '<option value="">(no parks yet)</option>';
       var chosen = parks.filter(function (p) { return p.park === preferKey; })[0] || parks[0] || null;
       if (chosen) sel.value = chosen.park;
