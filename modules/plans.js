@@ -101,7 +101,8 @@
   // ---- state ----------------------------------------------------------------
   var S = { park: '', sections: [], counts: {}, selId: null, map: null,
             baseLayer: null, geoLayer: null, c6: {}, c7: {}, widthExag: 3, widthSrc: '',
-            ftrPark: '', ftrFiles: [] };
+            ftrPark: '', ftrFiles: [],
+            callouts: [], selCallout: null, addMode: false };
 
   function $(id) { return document.getElementById(id); }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
@@ -202,7 +203,8 @@
       S.geoLayer.addTo(S.map);
       try { S.map.fitBounds(S.geoLayer.getBounds(), { padding: [30, 30], maxZoom: 19 }); } catch (e) {}
     }
-    renderSheet(s);
+    S.selCallout = null; closeCalloutEditor();
+    readCallouts(S.ftrPark || S.park, identOf(s)).then(function (cos) { S.callouts = cos || []; renderSheet(s); });
   }
 
   // ---- live map (imagery reuse: Esri aerial + OSM + opacity) ----------------
@@ -303,9 +305,9 @@
     return Math.ceil(v / 1000) * 1000;
   }
   var FT_PER_DEG = 364000;   // ~ft per degree latitude (plan-preview projection)
-  // Plan drawing window (most of the sheet width; a legend column sits to the
-  // right). The FTR figure is NOT printed — it's a QC/reference pane in the UI.
-  var PWIN = { x0: 60, y0: 92, x1: 884, y1: 688 };
+  // Plan drawing window — full inner width (callouts with arrowed leaders are
+  // placed directly on the plan; no numbered legend). FTR figure is UI-only.
+  var PWIN = { x0: 60, y0: 92, x1: 1168, y1: 688 };
 
   function renderSheet(s) {
     var svg = $('pl-sheet'); if (!svg) return;
@@ -349,15 +351,8 @@
     // left-edge rotated stamp
     e.push(svT(48, 766, 'RoadWalk2 Plans   ' + new Date().toLocaleDateString(), 4.6, 'start', false, -90));
 
-    // --- plan heading + legend column (the FTR figure is a UI reference pane,
-    //     NOT printed; the printed sheet is plan + legend) ---
-    e.push(svL(884, 56, 884, 690, 0.36));                    // plan | legend divider
-    e.push(svT(472, 70, 'PLAN' + (route ? (' — ' + route + (rname ? ('   ' + rname) : '')) : ''), 9, 'middle', true));
-    e.push('<rect x="894" y="84" width="274" height="606" fill="#fff" stroke="#c7ccd2" stroke-width="0.5"/>');
-    e.push(svT(1031, 99, 'LEGEND', 9, 'middle', true));
-    e.push(svL(930, 104, 1132, 104, 0.4));
-    e.push(svT(1031, 372, '(numbered callouts will', 7, 'middle'));
-    e.push(svT(1031, 384, 'populate here)', 7, 'middle'));
+    // --- plan heading (full-width plan; arrowed-leader callouts go on it) ---
+    e.push(svT(614, 70, 'PLAN' + (route ? (' — ' + route + (rname ? ('   ' + rname) : '')) : ''), 9, 'middle', true));
 
     // --- plan geometry (metric, real scale) ---
     if (s) {
@@ -404,7 +399,7 @@
         clip.push('</g>');
         e.push(clip.join(''));
         // north arrow (top-right of plan window)
-        var nx = 862, ny = 118;
+        var nx = 1146, ny = 118;
         e.push('<polygon points="' + nx + ',' + (ny - 24) + ' ' + (nx - 6) + ',' + ny + ' ' + nx + ',' + (ny - 6) + '" fill="#000"/>' +
                '<polygon points="' + nx + ',' + (ny - 24) + ' ' + (nx + 6) + ',' + ny + ' ' + nx + ',' + (ny - 6) + '" fill="none" stroke="#000" stroke-width="0.6"/>');
         e.push(svT(nx, ny - 28, 'N', 9, 'middle', true));
@@ -419,23 +414,46 @@
           'PAVEMENT WIDTH: RIP ' + (S.widthSrc === 'C7' ? 'CYCLE 7' : 'CYCLE 6') + ' @ 0.02 MI' +
           (S.widthExag !== 1 ? '   (WIDTH ×' + S.widthExag + ', SCHEMATIC)' : ''), 5, 'middle'));
       } else {
-        e.push(svT(472, 360, 'No geometry for this route.', 10, 'middle'));
+        e.push(svT(614, 360, 'No geometry for this route.', 10, 'middle'));
       }
     } else {
-      e.push(svT(472, 360, 'Select a route from the list.', 10, 'middle'));
+      e.push(svT(614, 360, 'Select a route from the list.', 10, 'middle'));
     }
 
+    e.push('<g id="pl-colayer"></g>');     // callout layer (filled by drawCallouts)
     svg.innerHTML = e.join('');
+    drawCallouts();
   }
 
   // ---- FTR library (per-park PDF store; reference/QC pane, NOT printed) ------
-  var FTR_DB = 'roadwalk2_plans', FTR_STORE = 'ftr', _ftrURL = null;
+  var FTR_DB = 'roadwalk2_plans', FTR_STORE = 'ftr', CO_STORE = 'callouts', _ftrURL = null;
   function ftrDB() {
     return new Promise(function (res, rej) {
-      var rq = indexedDB.open(FTR_DB, 1);
-      rq.onupgradeneeded = function () { if (!rq.result.objectStoreNames.contains(FTR_STORE)) rq.result.createObjectStore(FTR_STORE, { keyPath: 'id' }); };
+      var rq = indexedDB.open(FTR_DB, 2);
+      rq.onupgradeneeded = function () {
+        var db = rq.result;
+        if (!db.objectStoreNames.contains(FTR_STORE)) db.createObjectStore(FTR_STORE, { keyPath: 'id' });
+        if (!db.objectStoreNames.contains(CO_STORE)) db.createObjectStore(CO_STORE, { keyPath: 'id' });
+      };
       rq.onsuccess = function () { res(rq.result); };
       rq.onerror = function () { rej(rq.error); };
+    });
+  }
+  function coKey(park, route) { return (park || '') + '|' + (route || ''); }
+  function readCallouts(park, route) {
+    return ftrDB().then(function (db) {
+      return new Promise(function (res) {
+        var rq = db.transaction(CO_STORE, 'readonly').objectStore(CO_STORE).get(coKey(park, route));
+        rq.onsuccess = function () { res((rq.result && rq.result.callouts) || []); };
+        rq.onerror = function () { res([]); };
+      });
+    }).catch(function () { return []; });
+  }
+  function saveCallouts() {
+    var s = S.sections.find(function (x) { return x.id === S.selId; }); if (!s) return;
+    var key = coKey(S.ftrPark || S.park, identOf(s));
+    ftrDB().then(function (db) {
+      try { db.transaction(CO_STORE, 'readwrite').objectStore(CO_STORE).put({ id: key, callouts: S.callouts }); } catch (e) {}
     });
   }
   function readFTR(park) {
@@ -524,6 +542,134 @@
     }, false);
   }
 
+  // ---- callouts (arrowed-leader text boxes placed on the plan) --------------
+  var CO_FS = 7.5, CO_LH = 9.2, CO_PAD = 3.6;
+  function coBoxSize(co) {
+    var lines = String(co.text || '').split('\n');
+    var maxch = lines.reduce(function (m, l) { return Math.max(m, l.length); }, 1);
+    return { w: Math.max(42, Math.round(maxch * CO_FS * 0.5 + 2 * CO_PAD)),
+             h: Math.round(lines.length * CO_LH + 2 * CO_PAD), lines: lines };
+  }
+  function rectBorderPoint(x, y, w, h, px, py) {
+    var cx = x + w / 2, cy = y + h / 2, dx = px - cx, dy = py - cy;
+    if (!dx && !dy) return { x: cx, y: cy };
+    var t = Math.min((w / 2) / Math.abs(dx || 1e-9), (h / 2) / Math.abs(dy || 1e-9));
+    return { x: cx + dx * t, y: cy + dy * t };
+  }
+  function leaderHead(co, cx, cy) {
+    var dx = co.tx - cx, dy = co.ty - cy, L = Math.hypot(dx, dy) || 1, ux = dx / L, uy = dy / L, nx = -uy, ny = ux, ax = co.tx, ay = co.ty;
+    if (co.type === 'dot') return '<circle cx="' + ax + '" cy="' + ay + '" r="2.4" fill="#000"/>';
+    if (co.type === 'area') {   // open (unfilled) arrowhead
+      return '<polyline points="' + (ax - ux * 7 - nx * 3).toFixed(1) + ',' + (ay - uy * 7 - ny * 3).toFixed(1) + ' ' + ax + ',' + ay +
+        ' ' + (ax - ux * 7 + nx * 3).toFixed(1) + ',' + (ay - uy * 7 + ny * 3).toFixed(1) + '" fill="none" stroke="#000" stroke-width="0.9"/>';
+    }
+    return '<polygon points="' + ax + ',' + ay + ' ' + (ax - ux * 6.5 - nx * 2.4).toFixed(1) + ',' + (ay - uy * 6.5 - ny * 2.4).toFixed(1) +
+      ' ' + (ax - ux * 6.5 + nx * 2.4).toFixed(1) + ',' + (ay - uy * 6.5 + ny * 2.4).toFixed(1) + '" fill="#000"/>';
+  }
+  function drawCallouts() {
+    var layer = document.getElementById('pl-colayer'); if (!layer) return;
+    if (!S.selId) { layer.innerHTML = ''; return; }
+    var out = S.callouts.map(function (co) {
+      var sz = coBoxSize(co), bw = sz.w, bh = sz.h, cx = co.bx + bw / 2, cy = co.by + bh / 2;
+      var an = rectBorderPoint(co.bx, co.by, bw, bh, co.tx, co.ty);
+      var sel = S.selCallout === co.cid;
+      var g = ['<g class="pl-co" data-cid="' + co.cid + '">'];
+      g.push('<line x1="' + an.x.toFixed(1) + '" y1="' + an.y.toFixed(1) + '" x2="' + co.tx.toFixed(1) + '" y2="' + co.ty.toFixed(1) + '" stroke="#000" stroke-width="0.8"/>');
+      g.push(leaderHead(co, cx, cy));
+      g.push('<rect class="pl-co-box" x="' + co.bx + '" y="' + co.by + '" width="' + bw + '" height="' + bh + '" fill="#fff" stroke="#000" stroke-width="' + (sel ? 1.1 : 0.8) + '"' + (sel ? ' stroke-dasharray="3 1.5"' : '') + ' style="cursor:move"/>');
+      sz.lines.forEach(function (ln, i) {
+        g.push('<text x="' + (co.bx + CO_PAD) + '" y="' + (co.by + CO_PAD + CO_FS + i * CO_LH) + '" font-family="' + EFLFONT + '" font-size="' + CO_FS + '" style="pointer-events:none">' + esc(ln) + '</text>');
+      });
+      if (sel) g.push('<rect class="pl-co-tip" x="' + (co.tx - 3) + '" y="' + (co.ty - 3) + '" width="6" height="6" fill="#2E86DE" stroke="#fff" stroke-width="0.7" style="cursor:crosshair"/>');
+      g.push('</g>');
+      return g.join('');
+    });
+    layer.innerHTML = out.join('');
+    Array.prototype.forEach.call(layer.querySelectorAll('.pl-co'), function (gEl) {
+      var cid = gEl.getAttribute('data-cid');
+      var box = gEl.querySelector('.pl-co-box'), tip = gEl.querySelector('.pl-co-tip');
+      if (box) box.addEventListener('mousedown', function (e) { startCoDrag(e, cid, 'box'); });
+      if (tip) tip.addEventListener('mousedown', function (e) { startCoDrag(e, cid, 'tip'); });
+    });
+  }
+  function svgPt(evt) {
+    var svg = $('pl-sheet'), m = svg.getScreenCTM().inverse(), p = svg.createSVGPoint();
+    p.x = evt.clientX; p.y = evt.clientY; var r = p.matrixTransform(m); return { x: r.x, y: r.y };
+  }
+  function startCoDrag(e, cid, what) {
+    e.preventDefault(); e.stopPropagation();
+    S.selCallout = cid;
+    var co = S.callouts.find(function (c) { return c.cid === cid; }); if (!co) { drawCallouts(); return; }
+    var start = svgPt(e), obx = co.bx, oby = co.by, otx = co.tx, oty = co.ty, moved = false;
+    function mv(ev) {
+      var p = svgPt(ev), dx = p.x - start.x, dy = p.y - start.y;
+      if (Math.abs(dx) + Math.abs(dy) > 0.6) moved = true;
+      if (what === 'box') { co.bx = obx + dx; co.by = oby + dy; } else { co.tx = otx + dx; co.ty = oty + dy; }
+      drawCallouts();
+    }
+    function up() {
+      document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up);
+      drawCallouts(); saveCallouts();
+      if (!moved) openCalloutEditor(cid);
+    }
+    document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+    drawCallouts();
+  }
+  function enterAddCallout() {
+    if (!S.selId) { alert('Select a route first.'); return; }
+    S.addMode = true; var svg = $('pl-sheet'); if (svg) svg.style.cursor = 'crosshair';
+    function once(e) {
+      svg.removeEventListener('click', once); svg.style.cursor = ''; S.addMode = false;
+      var p = svgPt(e), cid = 'co' + Date.now();
+      var co = { cid: cid, text: 'New callout', tx: p.x, ty: p.y,
+                 bx: Math.max(56, Math.min(1110, p.x - 120)), by: Math.max(60, Math.min(686, p.y - 46)), type: 'arrow' };
+      S.callouts.push(co); S.selCallout = cid; drawCallouts(); saveCallouts(); openCalloutEditor(cid);
+    }
+    if (svg) svg.addEventListener('click', once);
+  }
+  function openCalloutEditor(cid) {
+    var co = S.callouts.find(function (c) { return c.cid === cid; }); if (!co) return;
+    S.selCallout = cid; drawCallouts();
+    var ed = document.getElementById('pl-co-editor');
+    if (!ed) {
+      ed = document.createElement('div'); ed.id = 'pl-co-editor';
+      ed.style.cssText = 'position:fixed;z-index:9999;background:#fff;border:1px solid #16315E;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.3);padding:9px;width:250px;font:12px "IBM Plex Sans",system-ui';
+      document.body.appendChild(ed);
+    }
+    ed.innerHTML =
+      '<textarea id="pl-co-text" rows="3" style="width:100%;font:12px inherit;resize:vertical;border:1px solid #c7ccd2;border-radius:6px;padding:5px"></textarea>' +
+      '<div style="display:flex;gap:6px;align-items:center;margin-top:7px">' +
+      '<label style="font-size:11px;color:#5b6673;display:flex;gap:4px;align-items:center">Leader ' +
+      '<select id="pl-co-type" style="font:11px inherit"><option value="arrow">Arrow</option><option value="dot">Dot (point)</option><option value="area">Area (region)</option></select></label>' +
+      '<span style="flex:1 1 auto"></span>' +
+      '<button id="pl-co-del" style="background:#C0392B;color:#fff;border:0;border-radius:6px;padding:4px 9px;cursor:pointer">Delete</button>' +
+      '<button id="pl-co-done" style="background:#2E86DE;color:#fff;border:0;border-radius:6px;padding:4px 9px;cursor:pointer">Done</button></div>';
+    var svg = $('pl-sheet'), ctm = svg.getScreenCTM(), pt = svg.createSVGPoint();
+    pt.x = co.bx; pt.y = co.by; var sp = pt.matrixTransform(ctm);
+    ed.style.left = Math.max(8, Math.min(window.innerWidth - 262, sp.x)) + 'px';
+    ed.style.top = Math.max(8, Math.min(window.innerHeight - 150, sp.y + 22)) + 'px';
+    ed.style.display = 'block';
+    var ta = document.getElementById('pl-co-text'); ta.value = co.text; ta.focus(); ta.select();
+    ta.oninput = function () { co.text = ta.value; drawCallouts(); };
+    ta.onblur = function () { saveCallouts(); };
+    var ty = document.getElementById('pl-co-type'); ty.value = co.type;
+    ty.onchange = function () { co.type = ty.value; drawCallouts(); saveCallouts(); };
+    document.getElementById('pl-co-del').onclick = function () {
+      S.callouts = S.callouts.filter(function (c) { return c.cid !== cid; });
+      S.selCallout = null; closeCalloutEditor(); drawCallouts(); saveCallouts();
+    };
+    document.getElementById('pl-co-done').onclick = function () { closeCalloutEditor(); saveCallouts(); };
+  }
+  function closeCalloutEditor() { var ed = document.getElementById('pl-co-editor'); if (ed) ed.style.display = 'none'; }
+  function initCallouts() {
+    var add = $('pl-co-add'); if (add) add.addEventListener('click', enterAddCallout);
+    var svg = $('pl-sheet');
+    if (svg) svg.addEventListener('click', function (e) {
+      if (S.addMode) return;
+      if (!e.target.closest || !e.target.closest('.pl-co')) { S.selCallout = null; closeCalloutEditor(); drawCallouts(); }
+    });
+  }
+
   // ---- print ----------------------------------------------------------------
   function printSheet() {
     var svg = $('pl-sheet');
@@ -543,6 +689,7 @@
     var pb = $('pl-print'); if (pb) pb.addEventListener('click', printSheet);
     initFTR();
     initSplitters();
+    initCallouts();
     init();
   });
 })();
