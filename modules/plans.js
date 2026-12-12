@@ -367,10 +367,11 @@
     return '<line x1="' + x0 + '" y1="' + y0 + '" x2="' + x1 + '" y2="' + y1 +
       '" stroke="#000" stroke-width="' + w + '"/>';
   }
-  function svT(x, y, t, sz, anc, bold, rot) {
+  function svT(x, y, t, sz, anc, bold, rot, halo) {
     return '<text x="' + x + '" y="' + y + '" font-family=' + '"' + EFLFONT + '"' +
       ' font-size="' + sz + '"' + (anc ? ' text-anchor="' + anc + '"' : '') +
       (bold ? ' font-weight="700"' : '') +
+      (halo ? ' fill="#000" stroke="#fff" stroke-width="' + (sz * 0.28).toFixed(2) + '" paint-order="stroke"' : '') +
       (rot ? ' transform="rotate(' + rot + ' ' + x + ' ' + y + ')"' : '') +
       '>' + esc(t) + '</text>';
   }
@@ -541,16 +542,24 @@
     });
     g.push('</g>'); return g.join('');
   }
-  // Thin grey centerlines of the OTHER roadway routes, projected by fwd(lat,lng)->[x,y] (context/adjacency).
+  // Adjacent context: OTHER roads as a solid black centerline; OTHER parking lots as a light-gray
+  // fill (no border); both labeled with their ident. Projected by fwd(lat,lng)->[x,y].
   function adjacentLinework(curId, fwd) {
     var out = [];
     (S.sections || []).forEach(function (o) {
-      if (o.id === curId || isArea(o)) return;
+      if (o.id === curId) return;
       var lls = toLatLngs(o.alignment); if (lls.length < 2) return;
-      var pstr = lls.map(function (p) { var q = fwd(p[0], p[1]); return q[0].toFixed(1) + ',' + q[1].toFixed(1); }).join(' ');
-      out.push('<polyline points="' + pstr + '" fill="none" stroke="#8a93a0" stroke-width="0.7" stroke-dasharray="3 2"/>');
-      var m = lls[Math.floor(lls.length / 2)], mp = fwd(m[0], m[1]);
-      out.push(svT(mp[0], mp[1] - 2, identOf(o), 3.8, 'middle'));
+      var pts = lls.map(function (p) { return fwd(p[0], p[1]); });
+      var pstr = pts.map(function (q) { return q[0].toFixed(1) + ',' + q[1].toFixed(1); }).join(' ');
+      if (isArea(o)) {
+        var cx = 0, cy = 0; pts.forEach(function (q) { cx += q[0]; cy += q[1]; }); cx /= pts.length; cy /= pts.length;
+        out.push('<polygon points="' + pstr + '" fill="#c6c6c6" fill-opacity="0.55" stroke="none"/>');   // light gray, no border
+        out.push(svT(cx, cy, identOf(o), 5, 'middle', false, 0, true));
+      } else {
+        out.push('<polyline points="' + pstr + '" fill="none" stroke="#000" stroke-width="1.4" stroke-linejoin="round"/>');   // solid, pronounced
+        var m = pts[Math.floor(pts.length / 2)];
+        out.push(svT(m[0], m[1] - 2.5, identOf(o), 4.6, 'middle', false, 0, true));
+      }
     });
     return out.join('');
   }
