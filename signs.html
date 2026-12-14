@@ -68,8 +68,8 @@
   .sg-thumb .x{position:absolute;top:3px;right:3px;width:18px;height:18px;border-radius:50%;background:rgba(0,0,0,.6);color:#fff;border:0;cursor:pointer;font:700 11px sans-serif;line-height:1}
   .sg-thumb .cap{position:absolute;left:0;right:0;bottom:0;background:rgba(0,0,0,.55);color:#fff;font:500 9px "IBM Plex Mono",monospace;padding:2px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .sg-dempty{flex:1 1 auto;display:flex;align-items:center;justify-content:center;color:#aeb4bc;font-size:12px;text-align:center;padding:16px}
-  .sg-pin{background:var(--accent);color:#fff;border:2px solid #fff;border-radius:50%;width:22px;height:22px;display:flex;align-items:center;justify-content:center;font:700 11px "IBM Plex Mono",monospace;box-shadow:0 1px 4px rgba(0,0,0,.5)}
-  .sg-pin.unconf{background:#9BA0A8}
+  .sg-pin{background:#1a7f37;color:#fff;border:2px solid #fff;border-radius:50%;width:24px;height:24px;display:flex;align-items:center;justify-content:center;font:700 11px "IBM Plex Mono",monospace;box-shadow:0 1px 5px rgba(0,0,0,.6)}
+  .sg-pin.unconf{background:#E8820B}
   .sg-pin.sel{outline:3px solid #2E86DE}
 </style>
 </head>
@@ -110,6 +110,8 @@
         </label>
         <label>Opacity <input type="range" id="sg-opacity" min="0" max="1" step="0.05" value="1" style="width:110px"></label>
         <label title="Show route centerlines + parking-lot polygons from the loaded park"><input type="checkbox" id="sg-routes" checked> Routes</label>
+        <label title="Show/hide the numbered sign-post pins (green=confirmed, orange=unconfirmed)"><input type="checkbox" id="sg-showposts" checked> Posts</label>
+        <label title="Show/hide the sign photo dots"><input type="checkbox" id="sg-showphotos" checked> Signs</label>
         <label title="Radius for the 'nearby signs' picker when you click a sign dot">Near <input type="number" id="sg-near" min="5" max="500" step="5" value="45" style="width:56px"> m</label>
         <button id="sg-reload" title="Reload photos + route linework from the main app (after loading/moving photos there)">↻ Reload</button>
         <button id="sg-newpost" title="Create an empty post at the map center, then drag photos onto it">➕ New post</button>
@@ -181,6 +183,6 @@
   </style>
   <script src="lib/leaflet.js"></script>
   <script src="lib/jszip.min.js"></script>
-  <script src="modules/signs.js?v=15"></script>
+  <script src="modules/signs.js?v=16"></script>
 </body>
 </html>

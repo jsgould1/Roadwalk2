@@ -13,7 +13,7 @@
 
   var S = { allPhotos: [], scope: '*', photoType: 'sign', pool: [], photos: [], posts: [], sel: null, multi: {},
             map: null, base: null, photoLayer: null, postLayer: null, routeLayer: null, bundle: null, libParks: {},
-            radius: 12, gap: 45, nearM: 45, assignMode: false, selPhotos: {}, _knownParks: {}, showRoutes: true };
+            radius: 12, gap: 45, nearM: 45, assignMode: false, selPhotos: {}, _knownParks: {}, showRoutes: true, showPosts: true, showPhotos: true };
   // Photo type tags (group_type) from the main app; only the selected type is clustered into posts.
   var PHOTO_TYPES = { sign: 'Signs', mile_marker: 'Mile Markers', culvert: 'Drainage', pavement: 'Pavement', gate: 'Gates', swale: 'Swales', guardrail: 'Guardrails', wall: 'Ret. Walls', parking: 'Parking', curb: 'Curbs', curb_gutter: 'Curb & Gutter', sidewalk: 'Sidewalks', edge_drop: 'Edge Drops', bridge: 'Bridges', other: 'Other' };
   function typeLabel(t) { return PHOTO_TYPES[t] || (t ? t : '(untagged)'); }
@@ -221,6 +221,8 @@
     setBase('esri');
     var o = $('sg-opacity'); if (o) o.addEventListener('input', function () { if (S.base) S.base.setOpacity(parseFloat(o.value)); });
     var rt = $('sg-routes'); if (rt) { S.showRoutes = rt.checked; rt.addEventListener('change', function () { S.showRoutes = rt.checked; renderRoutes(); }); }
+    var sp = $('sg-showposts'); if (sp) { S.showPosts = sp.checked; sp.addEventListener('change', function () { S.showPosts = sp.checked; renderMap(); }); }
+    var sh = $('sg-showphotos'); if (sh) { S.showPhotos = sh.checked; sh.addEventListener('change', function () { S.showPhotos = sh.checked; renderMap(); }); }
   }
   function setBase(kind) {
     if (S.base) { S.map.removeLayer(S.base); S.base = null; }
@@ -270,21 +272,23 @@
     S.photoLayer.clearLayers(); S.postLayer.clearLayers();
     renderRoutes();
     var bounds = [];
-    S.photos.forEach(function (p) {
+    if (S.showPhotos !== false) S.photos.forEach(function (p) {
       if (!isFinite(p.lat) || !isFinite(p.lng)) return;
       bounds.push([p.lat, p.lng]);
       var owner = postOfPhoto(p.id), inSel = S.sel && owner === S.sel;
-      var color = inSel ? '#B8860B' : (owner ? '#5b6673' : '#cfd4da');
+      // blue = unassigned sign photo, muted = already on a post, gold = on the selected post
+      var color = inSel ? '#B8860B' : (owner ? '#8a94a0' : '#2563A8');
       var mk = L.circleMarker([p.lat, p.lng], { radius: 5, weight: 1, color: '#fff', fillColor: color, fillOpacity: 0.95 });
       if (p.dataUrl) mk.bindTooltip(photoThumb(p), { direction: 'top', opacity: 1, className: 'sg-phototip', offset: [0, -4] });
       mk.on('click', function () { onPhotoClick(p, mk); });
       mk.addTo(S.photoLayer);
     });
-    visiblePosts().forEach(function (post) {
+    if (S.showPosts !== false) visiblePosts().forEach(function (post) {
       if (!isFinite(post.lat) || !isFinite(post.lng)) return;
+      if (S.showPhotos === false) bounds.push([post.lat, post.lng]);
       var cls = 'sg-pin' + (post.confirmed ? '' : ' unconf') + (S.sel === post ? ' sel' : '');
-      var icon = L.divIcon({ className: '', html: '<div class="' + cls + '">' + post.n + '</div>', iconSize: [22, 22], iconAnchor: [11, 11] });
-      L.marker([post.lat, post.lng], { icon: icon }).on('click', function () { selectPost(post); }).addTo(S.postLayer);
+      var icon = L.divIcon({ className: '', html: '<div class="' + cls + '">' + post.n + '</div>', iconSize: [24, 24], iconAnchor: [12, 12] });
+      L.marker([post.lat, post.lng], { icon: icon, zIndexOffset: 1000 }).on('click', function () { selectPost(post); }).addTo(S.postLayer);
     });
     if (bounds.length && !S._fitted) { try { S.map.fitBounds(bounds, { padding: [40, 40], maxZoom: 18 }); S._fitted = true; } catch (e) {} }
   }
@@ -807,7 +811,7 @@
     gg.addEventListener('input', function () { S.gap = +gg.value; $('sg-gap-v').textContent = gg.value + ' s'; });
     $('sg-detect').addEventListener('click', detect);
     $('sg-clear').addEventListener('click', function () { S.posts = S.posts.filter(function (p) { return p.confirmed || (S.scope !== '*' && postPark(p) !== S.scope); }); renumber(); persist(); S.sel = null; renderAll(); renderDetail(); });
-    $('sg-confirm').addEventListener('click', function () { if (S.sel) { S.sel.confirmed = !S.sel.confirmed; persist(); renderAll(); renderDetail(); } });
+    $('sg-confirm').addEventListener('click', function () { if (S.sel) { S.sel.confirmed = !S.sel.confirmed; if (S.sel.confirmed) S.sel = null; persist(); renderAll(); renderDetail(); } });
     $('sg-delete').addEventListener('click', function () { if (S.sel) { S.posts = S.posts.filter(function (p) { return p !== S.sel; }); S.sel = null; renumber(); persist(); renderAll(); renderDetail(); } });
     $('sg-label').addEventListener('input', function () { if (S.sel) { S.sel.label = this.value; } });
     $('sg-label').addEventListener('blur', function () { persist(); renderList(); });
