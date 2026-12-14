@@ -35,6 +35,7 @@
   .sg-row{display:flex;align-items:center;gap:8px;padding:7px 12px;cursor:pointer;border-left:3px solid transparent}
   .sg-row:hover{background:#fff}
   .sg-row.sel{background:#fff;border-left-color:var(--accent)}
+  .sg-row.multi{background:#fff;box-shadow:inset 0 0 0 2px #2E86DE}
   .sg-badge{width:22px;height:22px;flex:0 0 auto;border-radius:50%;background:var(--accent);color:#fff;font:700 11px "IBM Plex Mono",monospace;display:flex;align-items:center;justify-content:center}
   .sg-badge.unconf{background:#9BA0A8}
   .sg-meta{flex:1 1 auto;min-width:0}
@@ -100,7 +101,10 @@
         </label>
         <label>Opacity <input type="range" id="sg-opacity" min="0" max="1" step="0.05" value="1" style="width:110px"></label>
         <button id="sg-newpost" title="Create an empty post at the map center, then drag photos onto it">➕ New post</button>
-        <button id="sg-merge" title="Merge the selected posts into one">⛓ Merge selected</button>
+        <button id="sg-merge" title="Merge the selected posts (Ctrl/Cmd-click rows to multi-select) into one">⛓ Merge selected</button>
+        <span style="width:1px;height:18px;background:var(--rule)"></span>
+        <button id="sg-csv" title="Download the sign inventory as CSV">⬇ CSV</button>
+        <button id="sg-kmz" title="Download posts + sign photos as KMZ (Google Earth)">⬇ KMZ</button>
         <span style="flex:1 1 auto"></span>
         <span id="sg-hint" style="color:#9BA0A8;font-size:11px"></span>
       </div>
@@ -120,6 +124,7 @@
   </div>
 
   <script src="lib/leaflet.js"></script>
-  <script src="modules/signs.js?v=1"></script>
+  <script src="lib/jszip.min.js"></script>
+  <script src="modules/signs.js?v=2"></script>
 </body>
 </html>

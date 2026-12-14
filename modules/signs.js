@@ -13,7 +13,7 @@
 
   var S = { allPhotos: [], park: '', photos: [], posts: [], sel: null, multi: {},
             map: null, base: null, photoLayer: null, postLayer: null,
-            radius: 12, gap: 45, assignMode: false };
+            radius: 12, gap: 45, assignMode: false, multi: {} };
 
   // ---- IndexedDB helpers ----------------------------------------------------
   function readAll(dbName, store) {
@@ -75,6 +75,22 @@
   function mode(arr) { var m = {}, best = '', bc = 0; arr.forEach(function (v) { if (!v) return; m[v] = (m[v] || 0) + 1; if (m[v] > bc) { bc = m[v]; best = v; } }); return best; }
   function median(arr) { arr = arr.filter(function (v) { return isFinite(v); }).sort(function (a, b) { return a - b; }); return arr.length ? arr[Math.floor(arr.length / 2)] : null; }
   function fmtSta(ft) { if (!isFinite(ft)) return ''; var v = Math.round(ft); return Math.floor(v / 100) + '+' + ('0' + (v % 100)).slice(-2); }
+  function pad4(n) { return ('0000' + n).slice(-4); }
+  // Route ident for IDs: a road keeps its full ident (CARL-0400AZ); a lot -> <park>-<lot> (CARL-0901).
+  function routeIdent(post) { return post.route || (post.lot ? (S.park + '-' + post.lot) : (S.park || 'UNK')); }
+  // Assign per-route sequential Post IDs (<ident>_POST-####) and Sign IDs (<ident>_Sign-####, one per photo).
+  function assignIds() {
+    var byR = {};
+    S.posts.forEach(function (p) { var id = routeIdent(p); (byR[id] = byR[id] || []).push(p); });
+    Object.keys(byR).forEach(function (id) {
+      var list = byR[id].sort(function (a, b) { return ((a.sta || 0) - (b.sta || 0)) || (a.n - b.n); });
+      var sign = 0;
+      list.forEach(function (p, i) {
+        p.postId = id + '_POST-' + pad4(i + 1);
+        p.signIds = p.photoIds.map(function () { sign++; return id + '_Sign-' + pad4(sign); });
+      });
+    });
+  }
 
   // ---- map ------------------------------------------------------------------
   function initMap() {
@@ -173,14 +189,20 @@
     var conf = S.posts.filter(function (p) { return p.confirmed; }).length;
     $('sg-count').textContent = S.posts.length + ' POST(S) · ' + conf + ' CONFIRMED · ' + S.photos.length + ' PHOTOS';
     el.innerHTML = S.posts.map(function (p) {
-      var sel = S.sel === p, loc = (p.route || (p.lot ? 'lot ' + p.lot : '—')) + (isFinite(p.sta) ? '  STA ' + fmtSta(p.sta) : '');
-      return '<div class="sg-row' + (sel ? ' sel' : '') + '" data-id="' + p.id + '">' +
-        '<span class="sg-badge' + (p.confirmed ? '' : ' unconf') + '">' + p.n + '</span>' +
-        '<span class="sg-meta"><span class="t">' + esc(p.label || ('Post ' + p.n)) + '</span><span class="s">' + esc(loc) + '</span></span>' +
+      var sel = S.sel === p, multi = !!S.multi[p.id];
+      var loc = (p.route || (p.lot ? 'lot ' + p.lot : '—')) + (isFinite(p.sta) ? '  STA ' + fmtSta(p.sta) : '');
+      var seq = p.postId ? String(parseInt(p.postId.slice(-4), 10)) : p.n;
+      return '<div class="sg-row' + (sel ? ' sel' : '') + (multi ? ' multi' : '') + '" data-id="' + p.id + '">' +
+        '<span class="sg-badge' + (p.confirmed ? '' : ' unconf') + '">' + seq + '</span>' +
+        '<span class="sg-meta"><span class="t">' + esc(p.postId || ('Post ' + p.n)) + '</span><span class="s">' + esc(loc + (p.label ? '  ·  ' + p.label : '')) + '</span></span>' +
         '<span class="sg-ph">' + p.photoIds.length + '📷</span></div>';
     }).join('');
     Array.prototype.forEach.call(el.querySelectorAll('.sg-row'), function (r) {
-      r.addEventListener('click', function () { var p = S.posts.find(function (x) { return x.id === r.getAttribute('data-id'); }); selectPost(p); });
+      r.addEventListener('click', function (ev) {
+        var p = S.posts.find(function (x) { return x.id === r.getAttribute('data-id'); });
+        if (ev.ctrlKey || ev.metaKey) { S.multi[p.id] = !S.multi[p.id]; renderList(); }
+        else { S.multi = {}; selectPost(p); }
+      });
     });
   }
   function selectPost(post) {
@@ -194,22 +216,22 @@
     if (!S.sel) { strip.innerHTML = '<div class="sg-dempty">No post selected. Select a post, then click photo dots on the map to add/remove them.</div>'; $('sg-dnote').textContent = 'Select a post to see its sign photos.'; lbl.value = ''; return; }
     lbl.value = S.sel.label || '';
     $('sg-confirm').textContent = S.sel.confirmed ? '✓ Confirmed' : '✓ Confirm';
-    $('sg-dnote').textContent = (S.sel.route || S.sel.lot || '') + (isFinite(S.sel.sta) ? '  STA ' + fmtSta(S.sel.sta) : '') + '  ·  click map dots to assign';
+    $('sg-dnote').textContent = (S.sel.postId || '') + '  ·  ' + (S.sel.route || S.sel.lot || '') + (isFinite(S.sel.sta) ? '  STA ' + fmtSta(S.sel.sta) : '') + '  ·  click map dots to assign';
     var ph = S.sel.photoIds.map(photoById).filter(Boolean);
     if (!ph.length) { strip.innerHTML = '<div class="sg-dempty">No photos on this post.</div>'; return; }
     strip.innerHTML = ph.map(function (p, i) {
-      var src = p.dataUrl || '';
+      var src = p.dataUrl || '', sid = (S.sel.signIds && S.sel.signIds[i]) || p._name || p.id;
       return '<div class="sg-thumb' + (i === 0 ? ' cover' : '') + '" data-id="' + p.id + '">' +
         (src ? '<img src="' + src + '" alt="">' : '<div class="sg-dempty" style="width:120px;height:120px">no image</div>') +
         '<button class="x" title="Remove from post">×</button>' +
-        '<span class="cap">' + esc(p._name || p.description || p.id) + '</span></div>';
+        '<span class="cap">' + esc(sid) + '</span></div>';
     }).join('');
     Array.prototype.forEach.call(strip.querySelectorAll('.sg-thumb .x'), function (x) {
       x.addEventListener('click', function (e) { e.stopPropagation(); var id = x.parentNode.getAttribute('data-id');
         S.sel.photoIds = S.sel.photoIds.filter(function (q) { return q !== id; }); recalcPost(S.sel); persist(); renderAll(); renderDetail(); });
     });
   }
-  function renderAll() { renderList(); renderMap(); }
+  function renderAll() { assignIds(); renderList(); renderMap(); }
 
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
 
@@ -253,6 +275,66 @@
     var w = window.open('', '_blank'); if (w) { w.document.write(html); w.document.close(); }
   }
 
+  // ---- downloads: CSV + KMZ -------------------------------------------------
+  function download(name, blob) {
+    var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 8000);
+  }
+  function csvCell(v) { v = (v == null ? '' : String(v)); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+  function buildCSV() {                       // one row per SIGN (photo), located at its post
+    assignIds();
+    var cols = ['Sign ID', 'Post ID', 'Park', 'Route', 'Route Name', 'Lot', 'Station', 'Latitude', 'Longitude', 'Bearing', 'Description', 'Photo', 'Timestamp', 'Confirmed'];
+    var rows = [cols.join(',')];
+    S.posts.slice().sort(function (a, b) { return String(a.postId).localeCompare(String(b.postId)); }).forEach(function (p) {
+      p.photoIds.forEach(function (pid, i) {
+        var ph = photoById(pid) || {};
+        rows.push([p.signIds[i], p.postId, S.park, p.route || '', p.route_name || '', p.lot || '',
+          isFinite(p.sta) ? fmtSta(p.sta) : '', (p.lat != null ? p.lat.toFixed(7) : ''), (p.lng != null ? p.lng.toFixed(7) : ''),
+          (ph.bearing != null ? ph.bearing : ''), ph.description || '', ph._name || '', ph.ts || '', p.confirmed ? 'Y' : 'N'
+        ].map(csvCell).join(','));
+      });
+    });
+    return rows.join('\r\n');
+  }
+  function exportCSV() { if (!S.posts.length) { alert('No posts yet — Detect posts first.'); return; } download((S.park || 'signs') + '_sign_inventory.csv', new Blob([buildCSV()], { type: 'text/csv' })); }
+  function buildKMZ() {
+    assignIds();
+    if (typeof JSZip === 'undefined') { alert('JSZip not loaded.'); return Promise.resolve(null); }
+    var zip = new JSZip(), files = zip.folder('files'), pm = [];
+    S.posts.forEach(function (p) {
+      if (!isFinite(p.lat) || !isFinite(p.lng)) return;
+      var imgs = '';
+      p.photoIds.forEach(function (pid, k) {
+        var ph = photoById(pid); if (!ph || !ph.dataUrl) return;
+        var m = /^data:([^;]+);base64,(.*)$/.exec(ph.dataUrl); if (!m) return;
+        var ext = (m[1].split('/')[1] || 'jpg').replace('svg+xml', 'svg').replace('jpeg', 'jpg');
+        var fn = p.signIds[k] + '.' + ext;
+        files.file(fn, m[2], { base64: true });
+        imgs += '<p><b>' + p.signIds[k] + '</b> &mdash; ' + (ph.description || '') + '<br/><img src="files/' + fn + '" width="320"/></p>';
+      });
+      var head = (p.route ? 'Route ' + p.route : (p.lot ? 'Lot ' + p.lot : '')) + (isFinite(p.sta) ? '  STA ' + fmtSta(p.sta) : '');
+      var desc = '<![CDATA[<b>' + head + '</b><br/>' + p.photoIds.length + ' sign image(s)' + (p.confirmed ? '' : ' (unconfirmed)') + (p.label ? '<br/>' + p.label : '') + '<br/>' + imgs + ']]>';
+      pm.push('<Placemark><name>' + esc(p.postId) + '</name><description>' + desc + '</description>' +
+        '<Point><coordinates>' + p.lng.toFixed(7) + ',' + p.lat.toFixed(7) + ',0</coordinates></Point></Placemark>');
+    });
+    var kml = '<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>' +
+      esc(S.park) + ' Sign Inventory</name>' + pm.join('') + '</Document></kml>';
+    zip.file('doc.kml', kml);
+    return zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.google-earth.kmz' });
+  }
+  function exportKMZ() { if (!S.posts.length) { alert('No posts yet — Detect posts first.'); return; } buildKMZ().then(function (b) { if (b) download((S.park || 'signs') + '_signs.kmz', b); }); }
+
+  // ---- merge (multi-select via Ctrl/Cmd-click) ------------------------------
+  function mergeSelected() {
+    var ids = Object.keys(S.multi).filter(function (id) { return S.multi[id]; });
+    if (ids.length < 2) { alert('Ctrl/Cmd-click two or more posts in the list, then Merge.'); return; }
+    var group = S.posts.filter(function (p) { return ids.indexOf(p.id) >= 0; }).sort(function (a, b) { return (a.sta || 0) - (b.sta || 0); });
+    var base = group[0];
+    group.slice(1).forEach(function (p) { p.photoIds.forEach(function (x) { if (base.photoIds.indexOf(x) < 0) base.photoIds.push(x); }); });
+    S.posts = S.posts.filter(function (p) { return p === base || ids.indexOf(p.id) < 0; });
+    recalcPost(base); S.multi = {}; renumber(); persist(); selectPost(base);
+  }
+
   // ---- init -----------------------------------------------------------------
   function init() {
     initMap();
@@ -269,6 +351,9 @@
       var post = { id: 'sp' + Date.now(), n: n, photoIds: [], confirmed: false, label: '', lat: c.lat, lng: c.lng, route: '', lot: '', sta: null };
       S.posts.push(post); persist(); selectPost(post); });
     $('sg-report').addEventListener('click', report);
+    $('sg-csv').addEventListener('click', exportCSV);
+    $('sg-kmz').addEventListener('click', exportKMZ);
+    $('sg-merge').addEventListener('click', mergeSelected);
     initHSplit();
     // load everything
     Promise.all([readAll(PHOTO_DB, PHOTO_STORE), readBundle()]).then(function (r) {
