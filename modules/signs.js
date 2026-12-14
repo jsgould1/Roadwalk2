@@ -126,26 +126,76 @@
   }
 
   // ---- map ------------------------------------------------------------------
+  // NC OneMap latest orthoimagery as a slippy layer — the ImageServer has no tile
+  // cache, so request exportImage per 256px tile from its Web-Mercator bbox.
+  function ncOneMapLayer() {
+    var T = L.TileLayer.extend({
+      getTileUrl: function (c) {
+        var n = 1 << c.z, R = 20037508.342789244, w = 2 * R / n;
+        var minx = -R + c.x * w, maxx = minx + w, maxy = R - c.y * w, miny = maxy - w;
+        return 'https://services.nconemap.gov/secure/rest/services/Imagery/Orthoimagery_Latest/ImageServer/exportImage'
+          + '?bbox=' + [minx, miny, maxx, maxy].join(',') + '&bboxSR=3857&imageSR=3857&size=256,256&format=jpgpng&f=image';
+      }
+    });
+    return new T('', { tileSize: 256, maxZoom: 23, maxNativeZoom: 20, attribution: 'NC OneMap Orthoimagery' });
+  }
+  var NEARMAP_KEY = 'ODdmZDAwYTctODJjOS00MmU3LTk3YzEtOTQzMjk4MjllY2E5';
+  var BASEMAPS = {
+    esri:        { label: 'Esri Aerial', url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', attr: 'Tiles © Esri — Maxar, Earthstar', maxNative: 19 },
+    nconemap:    { label: 'NC OneMap Ortho', custom: ncOneMapLayer },
+    nearmap:     { label: 'Nearmap Aerial', url: 'https://api.nearmap.com/tiles/v3/Vert/{z}/{x}/{y}.jpg?apikey=' + NEARMAP_KEY, attr: '© Nearmap', maxNative: 23 },
+    usgs_imagery:{ label: 'USGS Imagery', url: 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}', attr: 'USGS · The National Map', maxNative: 16 },
+    usgs_topo:   { label: 'USGS Topo', url: 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}', attr: 'USGS · The National Map', maxNative: 16 },
+    esri_street: { label: 'Esri Street', url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', attr: 'Tiles © Esri', maxNative: 19 },
+    esri_topo:   { label: 'Esri Topo', url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', attr: 'Tiles © Esri', maxNative: 19 },
+    osm:         { label: 'OSM Street', url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', attr: '© OpenStreetMap', maxNative: 19 }
+  };
   function initMap() {
     if (S.map) return;
     S.map = L.map('sg-map', { zoomControl: true, preferCanvas: true }).setView([35.6, -82], 13);
-    setBase('esri');
+    S.routeLayer = L.layerGroup().addTo(S.map);     // under photos/posts
     S.photoLayer = L.layerGroup().addTo(S.map);
     S.postLayer = L.layerGroup().addTo(S.map);
+    var b = $('sg-base');
+    if (b) {
+      b.innerHTML = Object.keys(BASEMAPS).map(function (k) { return '<option value="' + k + '">' + esc(BASEMAPS[k].label) + '</option>'; }).join('');
+      b.value = 'esri';
+      b.addEventListener('change', function () { setBase(b.value); });
+    }
+    setBase('esri');
     var o = $('sg-opacity'); if (o) o.addEventListener('input', function () { if (S.base) S.base.setOpacity(parseFloat(o.value)); });
-    var b = $('sg-base'); if (b) b.addEventListener('change', function () { setBase(b.value); });
+    var rt = $('sg-routes'); if (rt) { S.showRoutes = rt.checked; rt.addEventListener('change', function () { S.showRoutes = rt.checked; renderRoutes(); }); }
   }
   function setBase(kind) {
     if (S.base) { S.map.removeLayer(S.base); S.base = null; }
-    var url = kind === 'osm' ? 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
-      : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
-    var op = $('sg-opacity');
-    S.base = L.tileLayer(url, { maxZoom: 22, maxNativeZoom: 19, opacity: op ? parseFloat(op.value) : 1,
-      attribution: kind === 'osm' ? '© OpenStreetMap' : 'Tiles © Esri' }).addTo(S.map);
+    var cfg = BASEMAPS[kind] || BASEMAPS.esri, op = $('sg-opacity');
+    S.base = cfg.custom ? cfg.custom() : L.tileLayer(cfg.url, { maxZoom: 23, maxNativeZoom: cfg.maxNative || 19, attribution: cfg.attr });
+    S.base.setOpacity(op ? parseFloat(op.value) : 1);
+    S.base.addTo(S.map);
+    if (S.base.bringToBack) S.base.bringToBack();
+  }
+  // Route centerlines (red) + parking-lot polygons (navy) from the active bundle — the same linework the main map uses.
+  function renderRoutes() {
+    if (!S.routeLayer) return;
+    S.routeLayer.clearLayers();
+    if (S.showRoutes === false) return;
+    (S.sections || []).forEach(function (s) {
+      var ll = s.alignment || []; if (ll.length < 2) return;
+      var pts = ll.map(function (c) { return [c[1], c[0]]; });   // alignment is [lng,lat] -> [lat,lng]
+      var label = (identOfSec(s) || '') + (s.name ? ' — ' + s.name : '');
+      if (isAreaSec(s)) {
+        L.polygon(pts, { color: '#16315E', weight: 1.5, opacity: 0.85, fill: true, fillColor: '#16315E', fillOpacity: 0.06 })
+          .bindTooltip(label || 'Lot', { sticky: true }).addTo(S.routeLayer);
+      } else {
+        L.polyline(pts, { color: '#C0392B', weight: 2.5, opacity: 0.9 })
+          .bindTooltip(label, { sticky: true }).addTo(S.routeLayer);
+      }
+    });
   }
   function postOfPhoto(id) { for (var i = 0; i < S.posts.length; i++) if (S.posts[i].photoIds.indexOf(id) >= 0) return S.posts[i]; return null; }
   function renderMap() {
     S.photoLayer.clearLayers(); S.postLayer.clearLayers();
+    renderRoutes();
     var bounds = [];
     S.photos.forEach(function (p) {
       if (!isFinite(p.lat) || !isFinite(p.lng)) return;
