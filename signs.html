@@ -110,6 +110,7 @@
         </label>
         <label>Opacity <input type="range" id="sg-opacity" min="0" max="1" step="0.05" value="1" style="width:110px"></label>
         <label title="Show route centerlines + parking-lot polygons from the loaded park"><input type="checkbox" id="sg-routes" checked> Routes</label>
+        <label title="Radius for the 'nearby signs' picker when you click a sign dot">Near <input type="number" id="sg-near" min="5" max="500" step="5" value="45" style="width:56px"> m</label>
         <button id="sg-reload" title="Reload photos + route linework from the main app (after loading/moving photos there)">↻ Reload</button>
         <button id="sg-newpost" title="Create an empty post at the map center, then drag photos onto it">➕ New post</button>
         <button id="sg-merge" title="Merge the selected posts (Ctrl/Cmd-click rows to multi-select) into one">⛓ Merge selected</button>
@@ -164,9 +165,22 @@
     .sg-parkchips button{font:600 11px 'IBM Plex Sans';padding:3px 9px;border:1px solid #c7ccd2;border-radius:12px;background:#fff;color:#16315E;cursor:pointer}
     .sg-parkchips button:hover{border-color:#16315E}
     .sg-parkchips button.on{background:#16315E;color:#fff;border-color:#16315E}
+    .sg-nearpop{width:320px}
+    .sg-nearpop .np-head{font:600 12px 'IBM Plex Sans';color:#16315E;margin-bottom:6px;line-height:1.35}
+    .sg-nearpop .np-head b{font-size:13px}
+    .sg-nearpop .np-list{max-height:260px;overflow:auto;display:flex;flex-direction:column;gap:3px}
+    .sg-nearpop .np-row{display:flex;align-items:center;gap:7px;padding:3px;border-radius:5px;cursor:pointer}
+    .sg-nearpop .np-row:hover{background:#f0f2f5}
+    .sg-nearpop .np-row.me{background:#fff7e6}
+    .sg-nearpop .np-row img{width:56px;height:42px;object-fit:cover;border-radius:3px;flex:0 0 auto}
+    .sg-nearpop .np-meta{display:flex;flex-direction:column;font-size:10.5px;line-height:1.25;color:#5b6673;min-width:0}
+    .sg-nearpop .np-meta .np-l{color:#16315E;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:180px}
+    .sg-nearpop .np-bar{display:flex;align-items:center;justify-content:space-between;margin-top:7px;gap:8px}
+    .sg-nearpop .np-cnt{font-size:11px;color:#5b6673}
+    .sg-nearpop .np-bar button{font:600 11px 'IBM Plex Sans';background:#16315E;color:#fff;border:0;border-radius:6px;padding:6px 10px;cursor:pointer}
   </style>
   <script src="lib/leaflet.js"></script>
   <script src="lib/jszip.min.js"></script>
-  <script src="modules/signs.js?v=13"></script>
+  <script src="modules/signs.js?v=15"></script>
 </body>
 </html>

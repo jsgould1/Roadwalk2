@@ -13,7 +13,7 @@
 
   var S = { allPhotos: [], scope: '*', photoType: 'sign', pool: [], photos: [], posts: [], sel: null, multi: {},
             map: null, base: null, photoLayer: null, postLayer: null, routeLayer: null, bundle: null, libParks: {},
-            radius: 12, gap: 45, assignMode: false, selPhotos: {}, _knownParks: {}, showRoutes: true };
+            radius: 12, gap: 45, nearM: 45, assignMode: false, selPhotos: {}, _knownParks: {}, showRoutes: true };
   // Photo type tags (group_type) from the main app; only the selected type is clustered into posts.
   var PHOTO_TYPES = { sign: 'Signs', mile_marker: 'Mile Markers', culvert: 'Drainage', pavement: 'Pavement', gate: 'Gates', swale: 'Swales', guardrail: 'Guardrails', wall: 'Ret. Walls', parking: 'Parking', curb: 'Curbs', curb_gutter: 'Curb & Gutter', sidewalk: 'Sidewalks', edge_drop: 'Edge Drops', bridge: 'Bridges', other: 'Other' };
   function typeLabel(t) { return PHOTO_TYPES[t] || (t ? t : '(untagged)'); }
@@ -288,8 +288,52 @@
     });
     if (bounds.length && !S._fitted) { try { S.map.fitBounds(bounds, { padding: [40, 40], maxZoom: 18 }); S._fitted = true; } catch (e) {} }
   }
+  function fmtClock(ts) { var t = parseTs(ts); if (!t) return ''; try { return new Date(t).toLocaleTimeString(); } catch (e) { return ''; } }
+  // Click a sign -> picker of sign photos within S.nearM metres, in timestamp order, to build a post.
+  function buildNearbyPopup(p) {
+    var maxM = S.nearM || 45;
+    var near = S.photos.filter(function (q) { return isFinite(q.lat) && isFinite(q.lng) && distM([p.lat, p.lng], [q.lat, q.lng]) <= maxM; });
+    near.sort(function (a, b) { return (parseTs(a.ts) || 0) - (parseTs(b.ts) || 0); });
+    if (near.indexOf(p) < 0) near.unshift(p);
+    var sel = {}; sel[p.id] = true;
+    var wrap = document.createElement('div'); wrap.className = 'sg-nearpop';
+    var head = document.createElement('div'); head.className = 'np-head';
+    head.innerHTML = '<b>' + esc(p._signLegend || 'Sign') + '</b><br>' + near.length + ' sign photo(s) within ' + maxM + ' m — tick the ones for this post';
+    wrap.appendChild(head);
+    var list = document.createElement('div'); list.className = 'np-list';
+    near.forEach(function (q) {
+      var row = document.createElement('label'); row.className = 'np-row' + (q === p ? ' me' : '');
+      var cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!sel[q.id];
+      cb.onchange = function () { sel[q.id] = cb.checked; updateCount(); };
+      var img = document.createElement('img'); img.src = q.dataUrl || '';
+      var d = Math.round(distM([p.lat, p.lng], [q.lat, q.lng]));
+      var meta = document.createElement('span'); meta.className = 'np-meta';
+      meta.innerHTML = '<span class="np-t">' + esc(fmtClock(q.ts)) + '</span><span class="np-l">' + esc(q._signLegend || '') + '</span><span class="np-d">' + d + ' m</span>';
+      row.appendChild(cb); row.appendChild(img); row.appendChild(meta);
+      list.appendChild(row);
+    });
+    wrap.appendChild(list);
+    var bar = document.createElement('div'); bar.className = 'np-bar';
+    var cnt = document.createElement('span'); cnt.className = 'np-cnt';
+    var mkBtn = document.createElement('button'); mkBtn.textContent = '➕ Create post here';
+    bar.appendChild(cnt); bar.appendChild(mkBtn); wrap.appendChild(bar);
+    function updateCount() { cnt.textContent = near.filter(function (q) { return sel[q.id]; }).length + ' selected'; }
+    updateCount();
+    mkBtn.onclick = function () {
+      var chosen = near.filter(function (q) { return sel[q.id]; });
+      if (!chosen.length) { alert('Tick at least one photo.'); return; }
+      var n = S.posts.reduce(function (m, x) { return Math.max(m, x.n); }, 0) + 1;
+      var post = makePost(chosen, n);
+      post.lat = p.lat; post.lng = p.lng;            // anchor the post at the clicked sign
+      if (post.sta == null || !post.route) snapPost(post, false);
+      S.posts.push(post); renumber(); persist(); if (S.map) S.map.closePopup();
+      selectPost(post);                               // leave it selected so you can click more dots to add images
+      $('sg-hint').textContent = 'Post created here with ' + chosen.length + ' photo(s). Click more sign dots to add them, or ✓ Confirm.';
+    };
+    return wrap;
+  }
   function onPhotoClick(p, mk) {
-    if (!S.sel) { if (mk) mk.bindPopup(photoPopupHTML(p), { maxWidth: 280 }).openPopup(); return; }   // no active post: show the photo
+    if (!S.sel) { if (mk) mk.bindPopup(buildNearbyPopup(p), { maxWidth: 360, minWidth: 300 }).openPopup(); return; }   // no active post: nearby-signs picker
     if (S.sel.photoIds.indexOf(p.id) >= 0) { removePhotoFromPost(S.sel, p.id); }   // toggle membership
     else { var o = postOfPhoto(p.id); if (o) removePhotoFromPost(o, p.id); S.sel.signs.push({ photoIds: [p.id] }); syncPhotoIds(S.sel); }
     recalcPost(S.sel); persist(); renderAll(); renderDetail();
@@ -643,20 +687,21 @@
       var fi = hdr.indexOf('filename'); if (fi < 0) fi = hdr.indexOf('name'); if (fi < 0) fi = hdr.indexOf('photo');
       var ci = hdr.indexOf('class'), si = hdr.indexOf('is_sign'); if (si < 0) si = hdr.indexOf('sign');
       var gi = hdr.indexOf('sign_group'); if (gi < 0) gi = hdr.indexOf('group');
+      var li = hdr.indexOf('legend');
       if (fi < 0) { alert('CSV needs a "filename" column.'); return; }
-      var want = {}, groups = {};
+      var want = {}, groups = {}, legends = {};
       rows.slice(1).forEach(function (r) {
         var fn = baseName(r[fi]); if (!fn) return;
         var isSign;
         if (ci >= 0) { var cl = String(r[ci] || '').trim().toLowerCase(); isSign = (cl === 'sign' || cl === 'mile_marker' || cl === 'gate'); }
         else if (si >= 0) { var v = String(r[si] || '').trim().toLowerCase(); isSign = (v === 'y' || v === 'yes' || v === '1' || v === 'true' || v === 'sign'); }
         else isSign = true;
-        if (isSign) { want[fn] = 1; if (gi >= 0 && r[gi]) groups[fn] = String(r[gi]).trim(); }
+        if (isSign) { want[fn] = 1; if (gi >= 0 && r[gi]) groups[fn] = String(r[gi]).trim(); if (li >= 0 && r[li]) legends[fn] = String(r[li]).trim(); }
       });
       var n = 0;
       S.allPhotos.forEach(function (p) {
         var key = baseName(p._name || p.id);
-        if (want[key]) { p._signImport = true; p._signGroup = groups[key] || null; n++; } else { p._signImport = false; }
+        if (want[key]) { p._signImport = true; p._signGroup = groups[key] || null; p._signLegend = legends[key] || ''; n++; } else { p._signImport = false; }
       });
       S.photoType = 'signlist';
       refreshTypeSel(); refreshParkSel(S.scope); selectScope(S.scope);
@@ -789,6 +834,7 @@
       });
     };
     $('sg-reload').addEventListener('click', function () { window.__signsReloadBundle(); $('sg-hint').textContent = 'Reloaded photos + linework from the app.'; });
+    var nr = $('sg-near'); if (nr) nr.addEventListener('change', function () { S.nearM = Math.max(5, +nr.value || 45); });
     initHSplit();
     // load everything: all geophotos, the active bundle, every park's linework, and all saved posts
     Promise.all([readAll(PHOTO_DB, PHOTO_STORE), readBundle(), readLibrary(), loadAllPosts()]).then(function (r) {
