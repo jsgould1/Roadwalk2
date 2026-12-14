@@ -11,9 +11,9 @@
   var ACTIVE_DB = 'roadwalk2-active-v1', ACTIVE_STORE = 'active-project';
   var SIGN_DB = 'roadwalk2_signs', SIGN_STORE = 'signs';
 
-  var S = { allPhotos: [], park: '', photos: [], posts: [], sel: null, multi: {},
-            map: null, base: null, photoLayer: null, postLayer: null, bundle: null, sections: [],
-            radius: 12, gap: 45, assignMode: false, selPhotos: {} };
+  var S = { allPhotos: [], scope: '*', pool: [], photos: [], posts: [], sel: null, multi: {},
+            map: null, base: null, photoLayer: null, postLayer: null, routeLayer: null, bundle: null, libParks: {},
+            radius: 12, gap: 45, assignMode: false, selPhotos: {}, _knownParks: {}, showRoutes: true };
 
   // ---- IndexedDB helpers ----------------------------------------------------
   function readAll(dbName, store) {
@@ -47,18 +47,53 @@
       rq.onsuccess = function () { res(rq.result); }; rq.onerror = function () { rej(rq.error); };
     });
   }
-  function loadPosts(park) {
+  // Load every park's saved posts (one record per park), tag each with its park.
+  function loadAllPosts() {
     return signsDB().then(function (db) {
       return new Promise(function (res) {
-        var g = db.transaction(SIGN_STORE, 'readonly').objectStore(SIGN_STORE).get(park);
-        g.onsuccess = function () { res((g.result && g.result.posts) || []); }; g.onerror = function () { res([]); };
+        var g = db.transaction(SIGN_STORE, 'readonly').objectStore(SIGN_STORE).getAll();
+        g.onsuccess = function () {
+          var out = [];
+          (g.result || []).forEach(function (rec) {
+            S._knownParks[rec.id] = 1;
+            (rec.posts || []).forEach(function (p) { p._park = p._park || rec.id; out.push(p); });
+          });
+          res(out);
+        };
+        g.onerror = function () { res([]); };
       });
     }).catch(function () { return []; });
   }
+  // Persist posts grouped by their park, one record per park (empty record if a park's posts were all removed).
   function persist() {
-    if (!S.park) return;
+    var byPark = {};
+    S.posts.forEach(function (p) { var k = postPark(p) || 'UNK'; S._knownParks[k] = 1; (byPark[k] = byPark[k] || []).push(p); });
     signsDB().then(function (db) {
-      try { db.transaction(SIGN_STORE, 'readwrite').objectStore(SIGN_STORE).put({ id: S.park, posts: S.posts }); } catch (e) {}
+      try {
+        var store = db.transaction(SIGN_STORE, 'readwrite').objectStore(SIGN_STORE);
+        Object.keys(S._knownParks).forEach(function (k) { store.put({ id: k, posts: byPark[k] || [] }); });
+      } catch (e) {}
+    });
+  }
+  // Every imported park's route/lot linework, keyed by unit code (roadwalk2_lib/sections).
+  function readLibrary() {
+    return new Promise(function (res) {
+      var rq = indexedDB.open('roadwalk2_lib');
+      rq.onsuccess = function (e) {
+        var db = e.target.result;
+        if (!db.objectStoreNames.contains('sections')) { res({}); db.close(); return; }
+        var g = db.transaction('sections', 'readonly').objectStore('sections').getAll();
+        g.onsuccess = function () {
+          var out = {};
+          (g.result || []).forEach(function (rec) {
+            var unit = rec.unit || (rec.bundle && rec.bundle.park), secs = rec.bundle && rec.bundle.sections;
+            if (unit && secs && secs.length) out[unit] = secs;
+          });
+          res(out); db.close();
+        };
+        g.onerror = function () { res({}); db.close(); };
+      };
+      rq.onerror = function () { res({}); };
     });
   }
 
@@ -91,10 +126,26 @@
     }
     return best;
   }
+  // Linework for a given park: the active working-copy bundle wins (has AECOM edits), else the library.
+  function sectionsForPark(unit) {
+    if (S.bundle && S.bundle.park === unit && S.bundle.sections) return S.bundle.sections;
+    return S.libParks[unit] || [];
+  }
+  function parksWithLinework() {
+    var set = {}; Object.keys(S.libParks).forEach(function (u) { set[u] = 1; }); if (S.bundle && S.bundle.park) set[S.bundle.park] = 1;
+    return Object.keys(set);
+  }
+  function parkFromPhotos(ph) { for (var i = 0; i < ph.length; i++) { var k = parkOf(ph[i]); if (k) return k; } return ''; }
+  function postPark(post) {
+    if (post._park) return post._park;
+    var k = parkFromPhotos((post.photoIds || []).map(photoById).filter(Boolean));
+    return k || (S.scope !== '*' ? S.scope : (S.bundle && S.bundle.park) || '');
+  }
   function snapPost(post, force) {       // fill route/station from the nearest linear section; force overrides
-    if (!S.sections.length || !isFinite(post.lat)) return false;
+    var secs = sectionsForPark(postPark(post));
+    if (!secs.length || !isFinite(post.lat)) return false;
     var lat0 = post.lat, P = projFt(post.lat, post.lng, lat0), best = null;
-    S.sections.forEach(function (s) {
+    secs.forEach(function (s) {
       if (isAreaSec(s)) return; var ll = s.alignment || []; if (ll.length < 2) return;
       var pts = ll.map(function (c) { return projFt(c[1], c[0], lat0); });   // alignment is [lng,lat]
       var r = nearestOnLine(P, pts);
@@ -108,7 +159,7 @@
   }
   function pad4(n) { return ('0000' + n).slice(-4); }
   // Route ident for IDs: a road keeps its full ident (CARL-0400AZ); a lot -> <park>-<lot> (CARL-0901).
-  function routeIdent(post) { return post.route || (post.lot ? (S.park + '-' + post.lot) : (S.park || 'UNK')); }
+  function routeIdent(post) { return post.route || (post.lot ? (postPark(post) + '-' + post.lot) : (postPark(post) || 'UNK')); }
   // Assign per-route sequential Post IDs (<ident>_POST-####) and Sign IDs (<ident>_Sign-####, one per photo).
   function assignIds() {
     var byR = {};
@@ -179,20 +230,37 @@
     if (!S.routeLayer) return;
     S.routeLayer.clearLayers();
     if (S.showRoutes === false) return;
-    (S.sections || []).forEach(function (s) {
-      var ll = s.alignment || []; if (ll.length < 2) return;
-      var pts = ll.map(function (c) { return [c[1], c[0]]; });   // alignment is [lng,lat] -> [lat,lng]
-      var label = (identOfSec(s) || '') + (s.name ? ' — ' + s.name : '');
-      if (isAreaSec(s)) {
-        L.polygon(pts, { color: '#16315E', weight: 1.5, opacity: 0.85, fill: true, fillColor: '#16315E', fillOpacity: 0.06 })
-          .bindTooltip(label || 'Lot', { sticky: true }).addTo(S.routeLayer);
-      } else {
-        L.polyline(pts, { color: '#C0392B', weight: 2.5, opacity: 0.9 })
-          .bindTooltip(label, { sticky: true }).addTo(S.routeLayer);
-      }
+    var units = (S.scope === '*') ? parksWithLinework() : [S.scope];
+    units.forEach(function (u) {
+      sectionsForPark(u).forEach(function (s) {
+        var ll = s.alignment || []; if (ll.length < 2) return;
+        var pts = ll.map(function (c) { return [c[1], c[0]]; });   // alignment is [lng,lat] -> [lat,lng]
+        var label = (u !== S.scope ? u + ' · ' : '') + (identOfSec(s) || '') + (s.name ? ' — ' + s.name : '');
+        if (isAreaSec(s)) {
+          L.polygon(pts, { color: '#16315E', weight: 1.5, opacity: 0.85, fill: true, fillColor: '#16315E', fillOpacity: 0.06 })
+            .bindTooltip(label || 'Lot', { sticky: true }).addTo(S.routeLayer);
+        } else {
+          L.polyline(pts, { color: '#C0392B', weight: 2.5, opacity: 0.9 })
+            .bindTooltip(label, { sticky: true }).addTo(S.routeLayer);
+        }
+      });
     });
   }
   function postOfPhoto(id) { for (var i = 0; i < S.posts.length; i++) if (S.posts[i].photoIds.indexOf(id) >= 0) return S.posts[i]; return null; }
+  function visiblePosts() { return S.scope === '*' ? S.posts : S.posts.filter(function (p) { return postPark(p) === S.scope; }); }
+  function photoThumb(p) { return '<img src="' + p.dataUrl + '" style="width:150px;height:auto;display:block;border-radius:3px">'; }
+  function photoPopupHTML(p) {
+    var owner = postOfPhoto(p.id), meta = [];
+    if (p.rip_route) meta.push(esc(p.rip_route));
+    if (isFinite(p.rip_route_sta)) meta.push('STA ' + fmtSta(p.rip_route_sta));
+    if (p.rip_lot) meta.push('lot ' + esc(p.rip_lot));
+    if (isFinite(p.lat)) meta.push(p.lat.toFixed(6) + ', ' + p.lng.toFixed(6));
+    if (p.ts) meta.push(esc(new Date(parseTs(p.ts)).toLocaleString()));
+    return '<div style="max-width:260px">' + (p.dataUrl ? '<img src="' + p.dataUrl + '" style="width:100%;height:auto;border-radius:4px;display:block;margin-bottom:5px">' : '') +
+      '<div style="font:600 11px monospace;color:#16315E">' + esc(p._name || p.id) + '</div>' +
+      '<div style="font-size:11px;color:#5b6673">' + meta.join(' · ') + '</div>' +
+      (owner ? '<div style="font-size:11px;color:#B8860B;margin-top:3px">' + esc(owner.postId || ('Post ' + owner.n)) + '</div>' : '') + '</div>';
+  }
   function renderMap() {
     S.photoLayer.clearLayers(); S.postLayer.clearLayers();
     renderRoutes();
@@ -202,10 +270,12 @@
       bounds.push([p.lat, p.lng]);
       var owner = postOfPhoto(p.id), inSel = S.sel && owner === S.sel;
       var color = inSel ? '#B8860B' : (owner ? '#5b6673' : '#cfd4da');
-      L.circleMarker([p.lat, p.lng], { radius: 4, weight: 1, color: '#fff', fillColor: color, fillOpacity: 0.95 })
-        .on('click', function () { onPhotoClick(p); }).addTo(S.photoLayer);
+      var mk = L.circleMarker([p.lat, p.lng], { radius: 5, weight: 1, color: '#fff', fillColor: color, fillOpacity: 0.95 });
+      if (p.dataUrl) mk.bindTooltip(photoThumb(p), { direction: 'top', opacity: 1, className: 'sg-phototip', offset: [0, -4] });
+      mk.on('click', function () { onPhotoClick(p, mk); });
+      mk.addTo(S.photoLayer);
     });
-    S.posts.forEach(function (post, i) {
+    visiblePosts().forEach(function (post) {
       if (!isFinite(post.lat) || !isFinite(post.lng)) return;
       var cls = 'sg-pin' + (post.confirmed ? '' : ' unconf') + (S.sel === post ? ' sel' : '');
       var icon = L.divIcon({ className: '', html: '<div class="' + cls + '">' + post.n + '</div>', iconSize: [22, 22], iconAnchor: [11, 11] });
@@ -213,8 +283,8 @@
     });
     if (bounds.length && !S._fitted) { try { S.map.fitBounds(bounds, { padding: [40, 40], maxZoom: 18 }); S._fitted = true; } catch (e) {} }
   }
-  function onPhotoClick(p) {
-    if (!S.sel) { selectPost(postOfPhoto(p.id)); return; }   // no active post: jump to the photo's post
+  function onPhotoClick(p, mk) {
+    if (!S.sel) { if (mk) mk.bindPopup(photoPopupHTML(p), { maxWidth: 280 }).openPopup(); return; }   // no active post: show the photo
     if (S.sel.photoIds.indexOf(p.id) >= 0) { removePhotoFromPost(S.sel, p.id); }   // toggle membership
     else { var o = postOfPhoto(p.id); if (o) removePhotoFromPost(o, p.id); S.sel.signs.push({ photoIds: [p.id] }); syncPhotoIds(S.sel); }
     recalcPost(S.sel); persist(); renderAll(); renderDetail();
@@ -229,7 +299,8 @@
     post.route_name = mode(ph.map(function (p) { return p.rip_route_name; }));
     post.lot = mode(ph.map(function (p) { return p.rip_lot; }));
     post.sta = median(ph.map(function (p) { return p.rip_route_sta; }));
-    if ((post.sta == null || !post.route) && S.sections.length) snapPost(post, false);   // fill from centerline if photos lack it
+    post._park = parkFromPhotos(ph) || post._park || (S.scope !== '*' ? S.scope : '');
+    if (post.sta == null || !post.route) snapPost(post, false);   // fill from centerline if photos lack it
   }
   function makePost(list, n) {
     var post = { id: 'sp' + Date.now() + Math.random().toString(36).slice(2, 6), n: n,
@@ -247,7 +318,8 @@
     syncPhotoIds(post);
   }
   function detect() {
-    S.posts = S.posts.filter(function (p) { return p.confirmed; });   // keep confirmed, re-detect the rest
+    // keep confirmed posts (any park) + everything outside the current scope; re-detect unconfirmed in-scope
+    S.posts = S.posts.filter(function (p) { return p.confirmed || (S.scope !== '*' && postPark(p) !== S.scope); });
     var assigned = {}; S.posts.forEach(function (p) { p.photoIds.forEach(function (id) { assigned[id] = 1; }); });
     var pool = S.photos.filter(function (p) { return isFinite(p.lat) && isFinite(p.lng) && !assigned[p.id]; });
     pool.forEach(function (p) { p._t = parseTs(p.ts); });
@@ -276,12 +348,24 @@
   function photoById(id) { return _byId[id]; }
 
   // ---- list + detail --------------------------------------------------------
+  function storeSummary() {
+    var byPark = {}; S.pool.forEach(function (p) { var k = parkOf(p); byPark[k] = (byPark[k] || 0) + 1; });
+    var parts = Object.keys(byPark).sort().map(function (k) { return k + ' ' + byPark[k]; });
+    return S.allPhotos.length + ' photos in store · ' + S.pool.length + ' loaded w/ GPS' + (parts.length ? ' — ' + parts.join(', ') : '');
+  }
   function renderList() {
     var el = $('sg-list');
-    if (!S.posts.length) { el.innerHTML = '<div class="sg-empty">No posts yet. Set the radius/time-gap, then <b>Detect posts</b>.</div>'; return; }
-    var conf = S.posts.filter(function (p) { return p.confirmed; }).length;
-    $('sg-count').textContent = S.posts.length + ' POST(S) · ' + conf + ' CONFIRMED · ' + S.photos.length + ' PHOTOS';
-    el.innerHTML = S.posts.map(function (p) {
+    var vp = visiblePosts(), conf = vp.filter(function (p) { return p.confirmed; }).length;
+    var scopeLabel = S.scope === '*' ? 'all parks' : S.scope;
+    $('sg-count').textContent = vp.length + ' POST(S) · ' + conf + ' CONFIRMED · ' + S.photos.length + ' PHOTOS · ' + scopeLabel;
+    if (!vp.length) {
+      el.innerHTML = '<div class="sg-empty">' + (S.photos.length
+        ? S.photos.length + ' loaded photo(s) in <b>' + esc(scopeLabel) + '</b> — set radius/time-gap, then <b>Detect posts</b>.'
+        : 'No loaded GPS photos in <b>' + esc(scopeLabel) + '</b>.') +
+        '<br><span style="opacity:.65;font-size:11px">' + esc(storeSummary()) + '</span></div>';
+      return;
+    }
+    el.innerHTML = vp.map(function (p) {
       var sel = S.sel === p, multi = !!S.multi[p.id];
       var loc = (p.route || (p.lot ? 'lot ' + p.lot : '—')) + (isFinite(p.sta) ? '  STA ' + fmtSta(p.sta) : '');
       var seq = p.postId ? String(parseInt(p.postId.slice(-4), 10)) : p.n;
@@ -346,25 +430,29 @@
   }
   function refreshParkSel(def) {
     var sel = $('sg-park-sel'); if (!sel) return;
-    var parks = {}; S.allPhotos.forEach(function (p) { if (!isFinite(p.lat) || !isFinite(p.lng)) return; var k = parkOf(p); parks[k] = (parks[k] || 0) + 1; });
+    var parks = {}; S.pool.forEach(function (p) { var k = parkOf(p); parks[k] = (parks[k] || 0) + 1; });
+    Object.keys(S._knownParks).forEach(function (k) { if (!(k in parks)) parks[k] = 0; });   // parks with saved posts
+    parksWithLinework().forEach(function (k) { if (!(k in parks)) parks[k] = 0; });           // parks with linework
     var names = Object.keys(parks).sort();
-    sel.innerHTML = names.length ? names.map(function (k) { return '<option value="' + k + '">' + esc(k) + ' (' + parks[k] + ')</option>'; }).join('')
-      : '<option value="">(no geolocated photos)</option>';
-    if (def && parks[def]) sel.value = def;
-    sel.onchange = function () { selectPark(sel.value); };
+    var opts = ['<option value="*">All parks (' + S.pool.length + ')</option>'];
+    names.forEach(function (k) { opts.push('<option value="' + k + '">' + esc(k) + ' (' + parks[k] + ')</option>'); });
+    sel.innerHTML = opts.join('');
+    sel.value = def || '*';
+    sel.onchange = function () { selectScope(sel.value); };
   }
-  function selectPark(park) {
-    S.park = park; S.sel = null; S._fitted = false;
-    S.sections = (S.bundle && S.bundle.park === park) ? (S.bundle.sections || []) : [];
-    S.photos = S.allPhotos.filter(function (p) { return isFinite(p.lat) && isFinite(p.lng) && parkOf(p) === park; });
-    _byId = {}; S.photos.forEach(function (p) { _byId[p.id] = p; });
-    loadPosts(park).then(function (posts) { S.posts = posts || []; S.posts.forEach(function (p) { ensureSigns(p); syncPhotoIds(p); }); renderAll(); renderDetail(); });
+  function selectScope(scope) {
+    S.scope = scope; S.sel = null; S._fitted = false;
+    S.photos = (scope === '*') ? S.pool : S.pool.filter(function (p) { return parkOf(p) === scope; });
+    renderAll(); renderDetail();
   }
+  function scopeName() { return S.scope === '*' ? 'All Parks' : S.scope; }
+  function scopeFile() { return S.scope === '*' ? 'all_parks' : (S.scope || 'signs'); }
 
   // ---- report ---------------------------------------------------------------
   function report() {
-    if (!S.posts.length) { alert('No posts yet — Detect posts first.'); return; }
-    var rows = S.posts.slice().sort(function (a, b) { return a.n - b.n; }).map(function (p) {
+    var posts = visiblePosts();
+    if (!posts.length) { alert('No posts in ' + scopeName() + ' — Detect posts first.'); return; }
+    var rows = posts.slice().sort(function (a, b) { return a.n - b.n; }).map(function (p) {
       var ph = p.photoIds.map(photoById).filter(Boolean);
       var imgs = ph.map(function (q) { return q.dataUrl ? '<img src="' + q.dataUrl + '">' : ''; }).join('');
       var loc = (p.route ? ('Route ' + esc(p.route) + (p.route_name ? ' — ' + esc(p.route_name) : '')) : (p.lot ? 'Lot ' + esc(p.lot) : '—')) +
@@ -372,23 +460,23 @@
       return '<div class="post"><div class="h"><span class="n">' + p.n + '</span><div><div class="lb">' + esc(p.label || ('Post ' + p.n)) +
         '</div><div class="lo">' + loc + '  ·  ' + ph.length + ' photo(s)' + (p.confirmed ? '' : '  (UNCONFIRMED)') + '</div></div></div><div class="imgs">' + imgs + '</div></div>';
     }).join('');
-    var html = '<!doctype html><meta charset="utf-8"><title>' + esc(S.park) + ' — Sign Inventory</title><style>' +
+    var html = '<!doctype html><meta charset="utf-8"><title>' + esc(scopeName()) + ' — Sign Inventory</title><style>' +
       'body{font:12px "Segoe UI",Arial,sans-serif;color:#1A1D22;margin:24px}h1{font-size:18px;margin:0 0 4px}.sub{color:#666;margin:0 0 16px}' +
       '.post{break-inside:avoid;border:1px solid #ccc;border-radius:8px;padding:10px;margin:0 0 12px}.h{display:flex;gap:10px;align-items:center;margin-bottom:8px}' +
       '.n{width:26px;height:26px;border-radius:50%;background:#B8860B;color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;flex:0 0 auto}' +
       '.lb{font-weight:700;font-size:13px}.lo{color:#555;font-size:11px}.imgs{display:flex;flex-wrap:wrap;gap:6px}.imgs img{height:150px;border-radius:4px;border:1px solid #ddd}' +
       '@media print{.post{page-break-inside:avoid}}</style>' +
-      '<h1>' + esc(S.park) + ' — Sign Post Inventory</h1><p class="sub">' + S.posts.length + ' posts · ' +
-      S.posts.filter(function (p) { return p.confirmed; }).length + ' confirmed · generated ' + new Date().toLocaleString() + '</p>' + rows +
+      '<h1>' + esc(scopeName()) + ' — Sign Post Inventory</h1><p class="sub">' + posts.length + ' posts · ' +
+      posts.filter(function (p) { return p.confirmed; }).length + ' confirmed · generated ' + new Date().toLocaleString() + '</p>' + rows +
       '<script>onload=function(){setTimeout(print,400)}<\/script>';
     var w = window.open('', '_blank'); if (w) { w.document.write(html); w.document.close(); }
   }
   // Advanced report — one page per post (Pin) in the RoadWalk-1 "Sign Inventory Report" style.
   function condColor(v) { v = String(v || '').toLowerCase(); return v === 'good' || v === 'new' ? '#1a7f37' : v === 'fair' ? '#B8860B' : v === 'poor' ? '#C0392B' : '#555'; }
   function reportAdvanced() {
-    if (!S.posts.length) { alert('No posts yet — Detect posts first.'); return; }
     assignIds();
-    var posts = S.posts.slice().sort(function (a, b) { return String(a.postId).localeCompare(String(b.postId)); });
+    var posts = visiblePosts().slice().sort(function (a, b) { return String(a.postId).localeCompare(String(b.postId)); });
+    if (!posts.length) { alert('No posts in ' + scopeName() + ' — Detect posts first.'); return; }
     var fmss = (S.bundle && S.bundle.name) ? '' : '';
     function kv(label, val) { return '<div class="kv"><span class="k">' + esc(label) + '</span><span class="v">' + (val === '' || val == null ? '&mdash;' : esc(val)) + '</span></div>'; }
     function cond(label, val) { return '<div class="kv"><span class="k">' + esc(label) + '</span><span class="v" style="color:' + condColor(val) + ';font-weight:700">' + (val ? esc(val) : '&mdash;') + '</span></div>'; }
@@ -413,7 +501,7 @@
         return '<div class="ph"><img src="' + q.dataUrl + '"><span class="cap">' + cap + '</span></div>';
       }).join('');
       return '<section class="page"><div class="hd"><div><div class="t">Sign Inventory Report</div><div class="s">' +
-        esc(p.route || p.lot || S.park) + (p.route_name ? ' &middot; ' + esc(p.route_name) : '') + '</div><div class="s2">' + esc(S.park) + (isFinite(p.sta) ? ' &middot; STA ' + fmtSta(p.sta) : '') + '</div></div></div>' +
+        esc(p.route || p.lot || postPark(p)) + (p.route_name ? ' &middot; ' + esc(p.route_name) : '') + '</div><div class="s2">' + esc(postPark(p)) + (isFinite(p.sta) ? ' &middot; STA ' + fmtSta(p.sta) : '') + '</div></div></div>' +
         '<div class="pinrow"><div class="pin"><b>Pin ID:</b> ' + esc(p.postId) + '　<b>Description:</b> ' + esc(desc) + '</div>' +
         '<img class="imap" src="' + mapURL + '"></div>' +
         '<div class="condrow">' + cond('Overall Condition', p.overallCondition) + cond('Retro Condition', p.retroCondition) + '</div>' +
@@ -432,7 +520,7 @@
       '.phsec{margin-top:4px}.phs{display:flex;flex-wrap:wrap;gap:8px}.ph{position:relative}.ph img{height:200px;border:1px solid #ccc;border-radius:3px;display:block}.ph .cap{position:absolute;left:0;bottom:0;background:rgba(0,0,0,.55);color:#fff;font:500 8px "Consolas",monospace;padding:2px 4px}' +
       '.ft{position:absolute;left:30px;right:30px;bottom:14px;border-top:1px solid #1A1D22;padding-top:6px;display:flex;justify-content:space-between;font:600 11px "Consolas",monospace;color:#333}' +
       '@media print{.page{min-height:0}}';
-    var html = '<!doctype html><meta charset="utf-8"><title>' + esc(S.park) + ' — Sign Inventory Report</title><style>' + css + '</style>' + pages +
+    var html = '<!doctype html><meta charset="utf-8"><title>' + esc(scopeName()) + ' — Sign Inventory Report</title><style>' + css + '</style>' + pages +
       '<script>onload=function(){setTimeout(print,900)}<\/script>';
     var w = window.open('', '_blank'); if (w) { w.document.write(html); w.document.close(); }
   }
@@ -447,11 +535,11 @@
     assignIds();
     var cols = ['Sign ID', 'Post ID', 'Park', 'Route', 'Route Name', 'Lot', 'Station', 'Latitude', 'Longitude', 'Bearing', 'Description', 'Photo Count', 'Photos', 'Timestamp', 'Confirmed'];
     var rows = [cols.join(',')];
-    S.posts.slice().sort(function (a, b) { return String(a.postId).localeCompare(String(b.postId)); }).forEach(function (p) {
+    visiblePosts().slice().sort(function (a, b) { return String(a.postId).localeCompare(String(b.postId)); }).forEach(function (p) {
       (p.signs || []).forEach(function (sg) {
         var cover = photoById(sg.photoIds[0]) || {};
         var names = sg.photoIds.map(function (id) { return (photoById(id) || {})._name || id; }).join('; ');
-        rows.push([sg.sid, p.postId, S.park, p.route || '', p.route_name || '', p.lot || '',
+        rows.push([sg.sid, p.postId, postPark(p), p.route || '', p.route_name || '', p.lot || '',
           isFinite(p.sta) ? fmtSta(p.sta) : '', (p.lat != null ? p.lat.toFixed(7) : ''), (p.lng != null ? p.lng.toFixed(7) : ''),
           (cover.bearing != null ? cover.bearing : ''), cover.description || '', sg.photoIds.length, names, cover.ts || '', p.confirmed ? 'Y' : 'N'
         ].map(csvCell).join(','));
@@ -459,12 +547,12 @@
     });
     return rows.join('\r\n');
   }
-  function exportCSV() { if (!S.posts.length) { alert('No posts yet — Detect posts first.'); return; } download((S.park || 'signs') + '_sign_inventory.csv', new Blob([buildCSV()], { type: 'text/csv' })); }
+  function exportCSV() { if (!visiblePosts().length) { alert('No posts in ' + scopeName() + ' — Detect posts first.'); return; } download(scopeFile() + '_sign_inventory.csv', new Blob([buildCSV()], { type: 'text/csv' })); }
   function buildKMZ() {
     assignIds();
     if (typeof JSZip === 'undefined') { alert('JSZip not loaded.'); return Promise.resolve(null); }
     var zip = new JSZip(), files = zip.folder('files'), pm = [];
-    S.posts.forEach(function (p) {
+    visiblePosts().forEach(function (p) {
       if (!isFinite(p.lat) || !isFinite(p.lng)) return;
       var imgs = '';
       (p.signs || []).forEach(function (sg) {
@@ -486,11 +574,11 @@
         '<Point><coordinates>' + p.lng.toFixed(7) + ',' + p.lat.toFixed(7) + ',0</coordinates></Point></Placemark>');
     });
     var kml = '<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>' +
-      esc(S.park) + ' Sign Inventory</name>' + pm.join('') + '</Document></kml>';
+      esc(scopeName()) + ' Sign Inventory</name>' + pm.join('') + '</Document></kml>';
     zip.file('doc.kml', kml);
     return zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.google-earth.kmz' });
   }
-  function exportKMZ() { if (!S.posts.length) { alert('No posts yet — Detect posts first.'); return; } buildKMZ().then(function (b) { if (b) download((S.park || 'signs') + '_signs.kmz', b); }); }
+  function exportKMZ() { if (!visiblePosts().length) { alert('No posts in ' + scopeName() + ' — Detect posts first.'); return; } buildKMZ().then(function (b) { if (b) download(scopeFile() + '_signs.kmz', b); }); }
 
   // ---- merge (multi-select via Ctrl/Cmd-click) ------------------------------
   function mergeSelected() {
@@ -522,9 +610,9 @@
     S.sel.signs = keep; syncPhotoIds(S.sel); S.selPhotos = {}; persist(); renderAll(); renderDetail();
   }
   function snapAction() {
-    if (!S.sections.length) { alert('No route geometry for this park. Open the park in RoadWalk2 (main app) so its routes load, then return here.'); return; }
-    var n = 0;
-    if (S.sel) { if (snapPost(S.sel, true)) n++; } else { S.posts.forEach(function (p) { if (snapPost(p, true)) n++; }); }
+    if (!parksWithLinework().length) { alert('No route geometry loaded. Open a park in RoadWalk2 (main app) so its routes load, then return here.'); return; }
+    var n = 0, list = S.sel ? [S.sel] : visiblePosts();
+    list.forEach(function (p) { if (snapPost(p, true)) n++; });
     renumber(); persist(); renderAll(); renderDetail();
     $('sg-hint').textContent = 'Snapped ' + n + ' post(s) to the nearest route centerline.';
   }
@@ -588,7 +676,7 @@
     rr.addEventListener('input', function () { S.radius = +rr.value; $('sg-radius-v').textContent = rr.value + ' m'; });
     gg.addEventListener('input', function () { S.gap = +gg.value; $('sg-gap-v').textContent = gg.value + ' s'; });
     $('sg-detect').addEventListener('click', detect);
-    $('sg-clear').addEventListener('click', function () { S.posts = S.posts.filter(function (p) { return p.confirmed; }); renumber(); persist(); S.sel = null; renderAll(); renderDetail(); });
+    $('sg-clear').addEventListener('click', function () { S.posts = S.posts.filter(function (p) { return p.confirmed || (S.scope !== '*' && postPark(p) !== S.scope); }); renumber(); persist(); S.sel = null; renderAll(); renderDetail(); });
     $('sg-confirm').addEventListener('click', function () { if (S.sel) { S.sel.confirmed = !S.sel.confirmed; persist(); renderAll(); renderDetail(); } });
     $('sg-delete').addEventListener('click', function () { if (S.sel) { S.posts = S.posts.filter(function (p) { return p !== S.sel; }); S.sel = null; renumber(); persist(); renderAll(); renderDetail(); } });
     $('sg-label').addEventListener('input', function () { if (S.sel) { S.sel.label = this.value; } });
@@ -605,21 +693,24 @@
     $('sg-snap').addEventListener('click', snapAction);
     $('sg-edit').addEventListener('click', function () { openEditor(S.sel); });
     $('sg-ed-close').addEventListener('click', closeEditor);
-    window.__signsReloadBundle = function () { return readBundle().then(function (b) { S.bundle = b; if (S.park) selectPark(S.park); }); };
+    window.__signsReloadBundle = function () {
+      return Promise.all([readAll(PHOTO_DB, PHOTO_STORE), readBundle(), readLibrary()]).then(function (r) {
+        S.allPhotos = r[0] || []; S.bundle = r[1]; S.libParks = r[2] || {};
+        _byId = {}; S.allPhotos.forEach(function (p) { _byId[p.id] = p; });
+        S.pool = S.allPhotos.filter(function (p) { return isFinite(p.lat) && isFinite(p.lng) && p.dataUrl; });
+        refreshParkSel(S.scope); selectScope(S.scope);
+      });
+    };
+    $('sg-reload').addEventListener('click', function () { window.__signsReloadBundle(); $('sg-hint').textContent = 'Reloaded photos + linework from the app.'; });
     initHSplit();
-    // load everything
-    Promise.all([readAll(PHOTO_DB, PHOTO_STORE), readBundle()]).then(function (r) {
-      S.allPhotos = r[0] || []; S.bundle = r[1];
-      var bundle = r[1], defPark = bundle ? (bundle.park || '') : '';
-      refreshParkSel(defPark);
-      var sel = $('sg-park-sel');
-      if (sel && sel.value) selectPark(sel.value);
-      else {
-        var n = S.allPhotos.length, geo = S.allPhotos.filter(function (p) { return isFinite(p.lat) && isFinite(p.lng); }).length;
-        $('sg-count').textContent = geo ? (geo + ' GPS photo(s) in this browser — select a park above') :
-          n ? (n + ' photo(s) here, none with GPS — open the main app, load a park + its field photos, then reload') :
-          'No field photos in this browser. Open the main app, load a park and its field photos, then return to Signs.';
-      }
+    // load everything: all geophotos, the active bundle, every park's linework, and all saved posts
+    Promise.all([readAll(PHOTO_DB, PHOTO_STORE), readBundle(), readLibrary(), loadAllPosts()]).then(function (r) {
+      S.allPhotos = r[0] || []; S.bundle = r[1]; S.libParks = r[2] || {}; S.posts = r[3] || [];
+      _byId = {}; S.allPhotos.forEach(function (p) { _byId[p.id] = p; });
+      S.pool = S.allPhotos.filter(function (p) { return isFinite(p.lat) && isFinite(p.lng) && p.dataUrl; });
+      S.posts.forEach(function (p) { if (p._park) S._knownParks[p._park] = 1; ensureSigns(p); syncPhotoIds(p); });
+      refreshParkSel('*');
+      selectScope('*');
     });
   }
   function initHSplit() {
