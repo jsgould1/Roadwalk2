@@ -255,7 +255,7 @@
   }
   function renderDetail() {
     var strip = $('sg-strip'), lbl = $('sg-label');
-    $('sg-confirm').disabled = $('sg-delete').disabled = lbl.disabled = $('sg-group').disabled = $('sg-ungroup').disabled = !S.sel;
+    $('sg-confirm').disabled = $('sg-delete').disabled = lbl.disabled = $('sg-group').disabled = $('sg-ungroup').disabled = $('sg-edit').disabled = !S.sel;
     if (!S.sel) { strip.innerHTML = '<div class="sg-dempty">No post selected. Select a post, then click photo dots on the map to add/remove them.</div>'; $('sg-dnote').textContent = 'Select a post to see its sign photos.'; lbl.value = ''; return; }
     lbl.value = S.sel.label || '';
     $('sg-confirm').textContent = S.sel.confirmed ? '✓ Confirmed' : '✓ Confirm';
@@ -418,6 +418,58 @@
     $('sg-hint').textContent = 'Snapped ' + n + ' post(s) to the nearest route centerline.';
   }
 
+  // ---- sign/post/panel attribute editor (RoadWalk-1 model) ------------------
+  var VOCAB = {
+    condition: ['', 'Good', 'Fair', 'Poor', 'New', 'N/A'],
+    sheeting: ['', 'Engineer Grade', 'High Intensity', 'Diamond Grade'],
+    postType: ['', 'WOOD_4X4', 'WOOD_6X6', 'U-CHANNEL', 'SQUARE_TUBE', 'STEEL_I', 'OTHER'],
+    foundation: ['', 'Direct bury', 'Concrete', 'Base plate', 'Other'],
+    yesno: ['', 'yes', 'no'], side: ['', 'L', 'R', 'C'],
+    mounting: ['', 'carriage_bolts', 'bolts', 'bands', 'rivets', 'other'],
+    panelType: ['', 'Aluminum', 'Plywood', 'Composite', 'Other']
+  };
+  var POST_FIELDS = [
+    ['Overall Condition', 'overallCondition', 'sel', 'condition'], ['Retro Condition', 'retroCondition', 'sel', 'condition'],
+    ['Side', 'side', 'sel', 'side'], ['Offset (ft)', 'offset', 'text'],
+    ['Post Type', 'postType', 'sel', 'postType'], ['Count', 'count', 'num'], ['Height (ft)', 'heightFt', 'num'],
+    ['Foundation', 'foundation', 'sel', 'foundation'], ['Finish', 'finish', 'text'], ['Breakaway', 'breakaway', 'sel', 'yesno'],
+    ['Post Condition', 'postCondition', 'sel', 'condition'], ['Post Damage', 'postDamage', 'text'], ['Post Notes', 'postNotes', 'text']
+  ];
+  var PANEL_FIELDS = [
+    ['Azimuth', 'azimuth', 'text'], ['Sign Code', 'signCode', 'text'], ['Legend / Description', 'description', 'text'],
+    ['Sheeting Type', 'sheetingType', 'sel', 'sheeting'], ['Panel Condition', 'panelCondition', 'sel', 'condition'],
+    ['Sheet Condition', 'sheetCondition', 'sel', 'condition'], ['Retro Day', 'retroDay', 'sel', 'condition'], ['Retro Night', 'retroNight', 'sel', 'condition'],
+    ['Damage', 'damage', 'text'], ['Panel Size', 'panelSize', 'text'], ['Mounting', 'mounting', 'sel', 'mounting'],
+    ['Panel Type', 'panelType', 'sel', 'panelType'], ['Back Panel', 'backPanel', 'text'], ['Install Date', 'installDate', 'text'], ['Notes', 'notes', 'text']
+  ];
+  function fieldHTML(obj, f, scope, idx) {
+    var val = obj[f[1]] == null ? '' : obj[f[1]], key = scope + '|' + idx + '|' + f[1];
+    var inp;
+    if (f[2] === 'sel') inp = '<select data-k="' + key + '">' + VOCAB[f[3]].map(function (o) { return '<option' + (o === val ? ' selected' : '') + '>' + esc(o) + '</option>'; }).join('') + '</select>';
+    else inp = '<input data-k="' + key + '" type="' + (f[2] === 'num' ? 'number' : 'text') + '" value="' + esc(val) + '">';
+    return '<label class="sg-f"><span>' + f[0] + '</span>' + inp + '</label>';
+  }
+  function openEditor(post) {
+    if (!post) return;
+    assignIds(); S._editPost = post;
+    var body = $('sg-ed-body'); $('sg-ed-title').textContent = post.postId + '   ' + (post.route || post.lot || '') + (isFinite(post.sta) ? '  STA ' + fmtSta(post.sta) : '');
+    var html = '<div class="sg-ed-sec"><h4>POST / PIN</h4><div class="sg-grid">' + POST_FIELDS.map(function (f) { return fieldHTML(post, f, 'post', 0); }).join('') + '</div></div>';
+    (post.signs || []).forEach(function (sg, i) {
+      html += '<div class="sg-ed-sec"><h4>PANEL ' + (i + 1) + ' &middot; ' + esc(sg.sid || '') + (sg.signCode ? ' &middot; ' + esc(sg.signCode) : '') + '</h4><div class="sg-grid">' +
+        PANEL_FIELDS.map(function (f) { return fieldHTML(sg, f, 'sign', i); }).join('') + '</div></div>';
+    });
+    body.innerHTML = html;
+    Array.prototype.forEach.call(body.querySelectorAll('[data-k]'), function (el) {
+      el.addEventListener('change', function () {
+        var k = el.getAttribute('data-k').split('|'), scope = k[0], idx = +k[1], key = k[2];
+        var obj = scope === 'post' ? post : post.signs[idx]; if (!obj) return;
+        obj[key] = (el.type === 'number') ? (el.value === '' ? null : +el.value) : el.value;
+      });
+    });
+    $('sg-editor').hidden = false;
+  }
+  function closeEditor() { $('sg-editor').hidden = true; persist(); renderAll(); renderDetail(); }
+
   // ---- init -----------------------------------------------------------------
   function init() {
     initMap();
@@ -440,6 +492,8 @@
     $('sg-group').addEventListener('click', groupSigns);
     $('sg-ungroup').addEventListener('click', ungroupSigns);
     $('sg-snap').addEventListener('click', snapAction);
+    $('sg-edit').addEventListener('click', function () { openEditor(S.sel); });
+    $('sg-ed-close').addEventListener('click', closeEditor);
     window.__signsReloadBundle = function () { return readBundle().then(function (b) { S.bundle = b; if (S.park) selectPark(S.park); }); };
     initHSplit();
     // load everything
