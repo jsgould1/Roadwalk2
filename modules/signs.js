@@ -11,9 +11,14 @@
   var ACTIVE_DB = 'roadwalk2-active-v1', ACTIVE_STORE = 'active-project';
   var SIGN_DB = 'roadwalk2_signs', SIGN_STORE = 'signs';
 
-  var S = { allPhotos: [], scope: '*', pool: [], photos: [], posts: [], sel: null, multi: {},
+  var S = { allPhotos: [], scope: '*', photoType: 'sign', pool: [], photos: [], posts: [], sel: null, multi: {},
             map: null, base: null, photoLayer: null, postLayer: null, routeLayer: null, bundle: null, libParks: {},
             radius: 12, gap: 45, assignMode: false, selPhotos: {}, _knownParks: {}, showRoutes: true };
+  // Photo type tags (group_type) from the main app; only the selected type is clustered into posts.
+  var PHOTO_TYPES = { sign: 'Signs', mile_marker: 'Mile Markers', culvert: 'Drainage', pavement: 'Pavement', gate: 'Gates', swale: 'Swales', guardrail: 'Guardrails', wall: 'Ret. Walls', parking: 'Parking', curb: 'Curbs', curb_gutter: 'Curb & Gutter', sidewalk: 'Sidewalks', edge_drop: 'Edge Drops', bridge: 'Bridges', other: 'Other' };
+  function typeLabel(t) { return PHOTO_TYPES[t] || (t ? t : '(untagged)'); }
+  function inType(p) { if (S.photoType === '*') return true; if (S.photoType === 'untagged') return !p.group_type; return (p.group_type || '') === S.photoType; }
+  function typedPool() { return S.photoType === '*' ? S.pool : S.pool.filter(inType); }
 
   // ---- IndexedDB helpers ----------------------------------------------------
   function readAll(dbName, store) {
@@ -349,9 +354,9 @@
 
   // ---- list + detail --------------------------------------------------------
   function storeSummary() {
-    var byPark = {}; S.pool.forEach(function (p) { var k = parkOf(p); byPark[k] = (byPark[k] || 0) + 1; });
-    var parts = Object.keys(byPark).sort().map(function (k) { return k + ' ' + byPark[k]; });
-    return S.allPhotos.length + ' photos in store · ' + S.pool.length + ' loaded w/ GPS' + (parts.length ? ' — ' + parts.join(', ') : '');
+    var byType = {}; S.pool.forEach(function (p) { var t = p.group_type || 'untagged'; byType[t] = (byType[t] || 0) + 1; });
+    var tparts = Object.keys(byType).sort(function (a, b) { return byType[b] - byType[a]; }).map(function (t) { return typeLabel(t === 'untagged' ? '' : t) + ' ' + byType[t]; });
+    return S.pool.length + ' loaded GPS photo(s) · tags: ' + (tparts.join(', ') || 'none') + '. Only the Photo-type above is clustered.';
   }
   function renderList() {
     var el = $('sg-list');
@@ -428,14 +433,29 @@
     if (S.bundle && S.bundle.park) return S.bundle.park;
     return '(untagged)';
   }
+  // Photo-type selector — only the chosen group_type is clustered (default Signs).
+  function refreshTypeSel() {
+    var sel = $('sg-phototype'); if (!sel) return;
+    var counts = {}; S.pool.forEach(function (p) { var t = p.group_type || 'untagged'; counts[t] = (counts[t] || 0) + 1; });
+    if (!sel._init) { S.photoType = counts.sign ? 'sign' : '*'; sel._init = 1; }
+    var order = ['sign', 'mile_marker', 'gate', 'culvert', 'guardrail', 'wall', 'edge_drop', 'curb', 'curb_gutter', 'sidewalk', 'swale', 'parking', 'pavement', 'bridge', 'other', 'untagged'];
+    var opts = ['<option value="*">All types (' + S.pool.length + ')</option>'];
+    order.filter(function (t) { return counts[t]; }).forEach(function (t) {
+      opts.push('<option value="' + t + '">' + esc(typeLabel(t === 'untagged' ? '' : t)) + ' (' + counts[t] + ')</option>');
+    });
+    sel.innerHTML = opts.join('');
+    sel.value = S.photoType;
+    sel.onchange = function () { S.photoType = sel.value; refreshParkSel(S.scope); selectScope(S.scope); };
+  }
   function refreshParkSel(def) {
     var sel = $('sg-park-sel'); if (!sel) return;
-    var parks = {}; S.pool.forEach(function (p) { var k = parkOf(p); parks[k] = (parks[k] || 0) + 1; });
+    var tp = typedPool();
+    var parks = {}; tp.forEach(function (p) { var k = parkOf(p); parks[k] = (parks[k] || 0) + 1; });
     Object.keys(S._knownParks).forEach(function (k) { if (!(k in parks)) parks[k] = 0; });   // parks with saved posts
     parksWithLinework().forEach(function (k) { if (!(k in parks)) parks[k] = 0; });           // parks with linework
     var names = Object.keys(parks).sort();
     var cur = def || '*';
-    var opts = ['<option value="*">All parks (' + S.pool.length + ')</option>'];
+    var opts = ['<option value="*">All parks (' + tp.length + ')</option>'];
     names.forEach(function (k) { opts.push('<option value="' + k + '">' + esc(k) + ' (' + parks[k] + ')</option>'); });
     sel.innerHTML = opts.join('');
     sel.value = cur;
@@ -443,7 +463,7 @@
     // always-visible park filter (robust against native-dropdown render quirks with many parks)
     var chips = $('sg-parkchips');
     if (chips) {
-      var ch = ['<button data-k="*"' + (cur === '*' ? ' class="on"' : '') + '>All (' + S.pool.length + ')</button>'];
+      var ch = ['<button data-k="*"' + (cur === '*' ? ' class="on"' : '') + '>All (' + tp.length + ')</button>'];
       names.forEach(function (k) { ch.push('<button data-k="' + esc(k) + '"' + (cur === k ? ' class="on"' : '') + '>' + esc(k) + ' (' + parks[k] + ')</button>'); });
       chips.innerHTML = ch.join('');
       Array.prototype.forEach.call(chips.querySelectorAll('button'), function (b) { b.addEventListener('click', function () { selectScope(b.getAttribute('data-k')); }); });
@@ -455,7 +475,8 @@
   }
   function selectScope(scope) {
     S.scope = scope; S.sel = null; S._fitted = false;
-    S.photos = (scope === '*') ? S.pool : S.pool.filter(function (p) { return parkOf(p) === scope; });
+    var tp = typedPool();
+    S.photos = (scope === '*') ? tp : tp.filter(function (p) { return parkOf(p) === scope; });
     syncScopeUI();
     renderAll(); renderDetail();
   }
@@ -712,7 +733,7 @@
         S.allPhotos = r[0] || []; S.bundle = r[1]; S.libParks = r[2] || {};
         _byId = {}; S.allPhotos.forEach(function (p) { _byId[p.id] = p; });
         S.pool = S.allPhotos.filter(function (p) { return isFinite(p.lat) && isFinite(p.lng) && p.dataUrl; });
-        refreshParkSel(S.scope); selectScope(S.scope);
+        refreshTypeSel(); refreshParkSel(S.scope); selectScope(S.scope);
       });
     };
     $('sg-reload').addEventListener('click', function () { window.__signsReloadBundle(); $('sg-hint').textContent = 'Reloaded photos + linework from the app.'; });
@@ -723,6 +744,7 @@
       _byId = {}; S.allPhotos.forEach(function (p) { _byId[p.id] = p; });
       S.pool = S.allPhotos.filter(function (p) { return isFinite(p.lat) && isFinite(p.lng) && p.dataUrl; });
       S.posts.forEach(function (p) { if (p._park) S._knownParks[p._park] = 1; ensureSigns(p); syncPhotoIds(p); });
+      refreshTypeSel();
       refreshParkSel('*');
       selectScope('*');
     });

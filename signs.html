@@ -92,6 +92,7 @@
     <aside class="nav">
       <div class="sg-controls">
         <h4>DETECT SIGN POSTS</h4>
+        <label>Photo type <select id="sg-phototype" title="Only photos tagged with this type (in the main app) are clustered"></select></label>
         <label>Group radius <span><input type="range" id="sg-radius" min="2" max="40" step="1" value="12"><span class="val" id="sg-radius-v">12 m</span></span></label>
         <label>Time gap <span><input type="range" id="sg-gap" min="5" max="300" step="5" value="45"><span class="val" id="sg-gap-v">45 s</span></span></label>
         <button id="sg-detect">🔍 Detect posts from photos</button>
@@ -164,6 +165,6 @@
   </style>
   <script src="lib/leaflet.js"></script>
   <script src="lib/jszip.min.js"></script>
-  <script src="modules/signs.js?v=11"></script>
+  <script src="modules/signs.js?v=12"></script>
 </body>
 </html>
