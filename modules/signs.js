@@ -12,8 +12,8 @@
   var SIGN_DB = 'roadwalk2_signs', SIGN_STORE = 'signs';
 
   var S = { allPhotos: [], park: '', photos: [], posts: [], sel: null, multi: {},
-            map: null, base: null, photoLayer: null, postLayer: null,
-            radius: 12, gap: 45, assignMode: false, multi: {}, selPhotos: {} };
+            map: null, base: null, photoLayer: null, postLayer: null, bundle: null, sections: [],
+            radius: 12, gap: 45, assignMode: false, selPhotos: {} };
 
   // ---- IndexedDB helpers ----------------------------------------------------
   function readAll(dbName, store) {
@@ -23,7 +23,7 @@
         var db = e.target.result;
         if (!db.objectStoreNames.contains(store)) { res([]); return; }
         var g = db.transaction(store, 'readonly').objectStore(store).getAll();
-        g.onsuccess = function () { res(g.result || []); }; g.onerror = function () { res([]); };
+        g.onsuccess = function () { res(g.result || []); db.close(); }; g.onerror = function () { res([]); db.close(); };
       };
       rq.onerror = function () { res([]); };
     });
@@ -35,7 +35,7 @@
         var db = e.target.result;
         if (!db.objectStoreNames.contains(ACTIVE_STORE)) { res(null); return; }
         var g = db.transaction(ACTIVE_STORE, 'readonly').objectStore(ACTIVE_STORE).get('bundle');
-        g.onsuccess = function () { res(g.result || null); }; g.onerror = function () { res(null); };
+        g.onsuccess = function () { res(g.result || null); db.close(); }; g.onerror = function () { res(null); db.close(); };
       };
       rq.onerror = function () { res(null); };
     });
@@ -76,6 +76,36 @@
   function mode(arr) { var m = {}, best = '', bc = 0; arr.forEach(function (v) { if (!v) return; m[v] = (m[v] || 0) + 1; if (m[v] > bc) { bc = m[v]; best = v; } }); return best; }
   function median(arr) { arr = arr.filter(function (v) { return isFinite(v); }).sort(function (a, b) { return a - b; }); return arr.length ? arr[Math.floor(arr.length / 2)] : null; }
   function fmtSta(ft) { if (!isFinite(ft)) return ''; var v = Math.round(ft); return Math.floor(v / 100) + '+' + ('0' + (v % 100)).slice(-2); }
+  // ---- route/station snap: project a post onto the nearest route centerline -------
+  function identOfSec(s) { return s.project_code || s.route_id || s.id || ''; }
+  function isAreaSec(s) { return s.type === 'area'; }
+  function projFt(lat, lng, lat0) { var kx = Math.cos(lat0 * Math.PI / 180) || 1; return [lng * FT_PER_DEG * kx, lat * FT_PER_DEG]; }
+  function nearestOnLine(P, pts) {      // min perpendicular distance (ft) + cumulative ft to that point
+    var best = { d: 1e18, cum: 0 }, acc = 0;
+    for (var i = 1; i < pts.length; i++) {
+      var a = pts[i - 1], b = pts[i], abx = b[0] - a[0], aby = b[1] - a[1], L2 = abx * abx + aby * aby || 1e-9;
+      var t = ((P[0] - a[0]) * abx + (P[1] - a[1]) * aby) / L2; t = Math.max(0, Math.min(1, t));
+      var px = a[0] + abx * t, py = a[1] + aby * t, d = Math.hypot(P[0] - px, P[1] - py), seg = Math.hypot(abx, aby);
+      if (d < best.d) { best.d = d; best.cum = acc + seg * t; }
+      acc += seg;
+    }
+    return best;
+  }
+  function snapPost(post, force) {       // fill route/station from the nearest linear section; force overrides
+    if (!S.sections.length || !isFinite(post.lat)) return false;
+    var lat0 = post.lat, P = projFt(post.lat, post.lng, lat0), best = null;
+    S.sections.forEach(function (s) {
+      if (isAreaSec(s)) return; var ll = s.alignment || []; if (ll.length < 2) return;
+      var pts = ll.map(function (c) { return projFt(c[1], c[0], lat0); });   // alignment is [lng,lat]
+      var r = nearestOnLine(P, pts);
+      if (!best || r.d < best.d) best = { d: r.d, cum: r.cum, sec: s };
+    });
+    if (!best || best.d > 500) return false;    // > ~500 ft from any route: leave it
+    var mp = (best.sec.mp_start != null) ? best.sec.mp_start : 0;
+    if (force || !post.route) { post.route = identOfSec(best.sec); post.route_name = best.sec.name || ''; post.lot = ''; }
+    if (force || post.sta == null) post.sta = mp * 5280 + best.cum;
+    return true;
+  }
   function pad4(n) { return ('0000' + n).slice(-4); }
   // Route ident for IDs: a road keeps its full ident (CARL-0400AZ); a lot -> <park>-<lot> (CARL-0901).
   function routeIdent(post) { return post.route || (post.lot ? (S.park + '-' + post.lot) : (S.park || 'UNK')); }
@@ -149,6 +179,7 @@
     post.route_name = mode(ph.map(function (p) { return p.rip_route_name; }));
     post.lot = mode(ph.map(function (p) { return p.rip_lot; }));
     post.sta = median(ph.map(function (p) { return p.rip_route_sta; }));
+    if ((post.sta == null || !post.route) && S.sections.length) snapPost(post, false);   // fill from centerline if photos lack it
   }
   function makePost(list, n) {
     var post = { id: 'sp' + Date.now() + Math.random().toString(36).slice(2, 6), n: n,
@@ -266,6 +297,7 @@
   }
   function selectPark(park) {
     S.park = park; S.sel = null; S._fitted = false;
+    S.sections = (S.bundle && S.bundle.park === park) ? (S.bundle.sections || []) : [];
     S.photos = S.allPhotos.filter(function (p) { return p.rip_park === park; });
     _byId = {}; S.photos.forEach(function (p) { _byId[p.id] = p; });
     loadPosts(park).then(function (posts) { S.posts = posts || []; S.posts.forEach(function (p) { ensureSigns(p); syncPhotoIds(p); }); renderAll(); renderDetail(); });
@@ -378,6 +410,13 @@
     touched.forEach(function (s) { s.photoIds.forEach(function (id) { keep.push({ photoIds: [id] }); }); });
     S.sel.signs = keep; syncPhotoIds(S.sel); S.selPhotos = {}; persist(); renderAll(); renderDetail();
   }
+  function snapAction() {
+    if (!S.sections.length) { alert('No route geometry for this park. Open the park in RoadWalk2 (main app) so its routes load, then return here.'); return; }
+    var n = 0;
+    if (S.sel) { if (snapPost(S.sel, true)) n++; } else { S.posts.forEach(function (p) { if (snapPost(p, true)) n++; }); }
+    renumber(); persist(); renderAll(); renderDetail();
+    $('sg-hint').textContent = 'Snapped ' + n + ' post(s) to the nearest route centerline.';
+  }
 
   // ---- init -----------------------------------------------------------------
   function init() {
@@ -400,10 +439,12 @@
     $('sg-merge').addEventListener('click', mergeSelected);
     $('sg-group').addEventListener('click', groupSigns);
     $('sg-ungroup').addEventListener('click', ungroupSigns);
+    $('sg-snap').addEventListener('click', snapAction);
+    window.__signsReloadBundle = function () { return readBundle().then(function (b) { S.bundle = b; if (S.park) selectPark(S.park); }); };
     initHSplit();
     // load everything
     Promise.all([readAll(PHOTO_DB, PHOTO_STORE), readBundle()]).then(function (r) {
-      S.allPhotos = r[0] || [];
+      S.allPhotos = r[0] || []; S.bundle = r[1];
       var bundle = r[1], defPark = bundle ? (bundle.park || '') : '';
       refreshParkSel(defPark);
       var sel = $('sg-park-sel');
