@@ -80,7 +80,11 @@
     <span class="crumb">—</span>
     <select id="sg-park-sel" title="Choose a park"></select>
     <span class="sp"></span>
-    <button id="sg-report" title="Generate a sign-inventory report (post list + images)">🪧 Report</button>
+    <select id="sg-report" title="Generate a sign-inventory report">
+      <option value="">🪧 Report ▾</option>
+      <option value="basic">Basic inventory</option>
+      <option value="advanced">Advanced (full)</option>
+    </select>
     <a class="back" href="index.html" title="Back to the inspection app">← RoadWalk2</a>
   </div>
 
@@ -151,6 +155,6 @@
   </style>
   <script src="lib/leaflet.js"></script>
   <script src="lib/jszip.min.js"></script>
-  <script src="modules/signs.js?v=5"></script>
+  <script src="modules/signs.js?v=7"></script>
 </body>
 </html>

@@ -325,6 +325,59 @@
       '<script>onload=function(){setTimeout(print,400)}<\/script>';
     var w = window.open('', '_blank'); if (w) { w.document.write(html); w.document.close(); }
   }
+  // Advanced report — one page per post (Pin) in the RoadWalk-1 "Sign Inventory Report" style.
+  function condColor(v) { v = String(v || '').toLowerCase(); return v === 'good' || v === 'new' ? '#1a7f37' : v === 'fair' ? '#B8860B' : v === 'poor' ? '#C0392B' : '#555'; }
+  function reportAdvanced() {
+    if (!S.posts.length) { alert('No posts yet — Detect posts first.'); return; }
+    assignIds();
+    var posts = S.posts.slice().sort(function (a, b) { return String(a.postId).localeCompare(String(b.postId)); });
+    var fmss = (S.bundle && S.bundle.name) ? '' : '';
+    function kv(label, val) { return '<div class="kv"><span class="k">' + esc(label) + '</span><span class="v">' + (val === '' || val == null ? '&mdash;' : esc(val)) + '</span></div>'; }
+    function cond(label, val) { return '<div class="kv"><span class="k">' + esc(label) + '</span><span class="v" style="color:' + condColor(val) + ';font-weight:700">' + (val ? esc(val) : '&mdash;') + '</span></div>'; }
+    var pages = posts.map(function (p, pi) {
+      var desc = (p.signs || []).map(function (s) { return s.description || s.signCode; }).filter(Boolean).join(' / ') || p.label || '';
+      var aw = 260, ah = 180, lat0 = p.lat, lng0 = p.lng, dLat = 0.0016, dLng = dLat / (Math.cos(lat0 * Math.PI / 180) || 1);
+      var abox = [(lng0 - dLng).toFixed(6), (lat0 - dLat).toFixed(6), (lng0 + dLng).toFixed(6), (lat0 + dLat).toFixed(6)].join(',');
+      var mapURL = 'https://services.nconemap.gov/secure/rest/services/Imagery/Orthoimagery_Latest/ImageServer/exportImage?bbox=' + abox + '&bboxSR=4326&imageSR=4326&size=' + aw + ',' + ah + '&format=png&f=image';
+      var postBox = '<div class="box"><div class="bh">POST 1</div><div class="grid">' +
+        kv('TYPE', p.postType) + kv('COUNT', p.count) + kv('HEIGHT (FT)', p.heightFt) + kv('FOUNDATION', p.foundation) +
+        kv('FINISH', p.finish) + kv('BREAKAWAY', p.breakaway) + cond('CONDITION', p.postCondition) + kv('DAMAGE', p.postDamage) +
+        kv('NOTES', p.postNotes) + '</div></div>';
+      var panels = (p.signs || []).map(function (sg, i) {
+        return '<div class="box"><div class="bh">PANEL ' + (i + 1) + ' &middot; ' + esc(sg.azimuth || '0° FRONT') + ' &middot; ' + esc(sg.signCode || '') + (sg.description ? ' (' + esc(sg.description) + ')' : '') + '</div><div class="grid">' +
+          kv('SIGN CODE', sg.signCode) + kv('SHEETING TYPE', sg.sheetingType) + cond('PANEL CONDITION', sg.panelCondition) + cond('SHEET CONDITION', sg.sheetCondition) +
+          cond('RETRO DAY', sg.retroDay) + cond('RETRO NIGHT', sg.retroNight) + kv('DAMAGE', sg.damage) + kv('PANEL SIZE', sg.panelSize) +
+          kv('MOUNTING', sg.mounting) + kv('PANEL TYPE', sg.panelType) + kv('BACK PANEL', sg.backPanel) + kv('INSTALL DATE', sg.installDate) +
+          kv('DESCRIPTION', sg.description) + (sg.notes ? kv('NOTES', sg.notes) : '') + '</div></div>';
+      }).join('');
+      var photos = p.photoIds.map(photoById).filter(function (q) { return q && q.dataUrl; }).map(function (q) {
+        var cap = (q.lat != null ? q.lat.toFixed(6) + ', ' + q.lng.toFixed(6) : '') + (q.bearing != null ? '  brg ' + q.bearing + '&deg;' : '') + (q.ts ? '<br>' + esc(new Date(q.ts).toLocaleString()) : '');
+        return '<div class="ph"><img src="' + q.dataUrl + '"><span class="cap">' + cap + '</span></div>';
+      }).join('');
+      return '<section class="page"><div class="hd"><div><div class="t">Sign Inventory Report</div><div class="s">' +
+        esc(p.route || p.lot || S.park) + (p.route_name ? ' &middot; ' + esc(p.route_name) : '') + '</div><div class="s2">' + esc(S.park) + (isFinite(p.sta) ? ' &middot; STA ' + fmtSta(p.sta) : '') + '</div></div></div>' +
+        '<div class="pinrow"><div class="pin"><b>Pin ID:</b> ' + esc(p.postId) + '　<b>Description:</b> ' + esc(desc) + '</div>' +
+        '<img class="imap" src="' + mapURL + '"></div>' +
+        '<div class="condrow">' + cond('Overall Condition', p.overallCondition) + cond('Retro Condition', p.retroCondition) + '</div>' +
+        '<div class="loc grid5">' + kv('MP', p.mp) + kv('STA', isFinite(p.sta) ? fmtSta(p.sta) : '') + kv('SIDE', p.side) + kv('OFFSET', p.offset ? p.offset + ' ft' : '') + kv('LAT/LNG', p.lat.toFixed(6) + ', ' + p.lng.toFixed(6)) + '</div>' +
+        postBox + panels + '<div class="phsec"><div class="bh">PHOTOS (' + p.photoIds.length + ')</div><div class="phs">' + photos + '</div></div>' +
+        '<div class="ft"><b>AECOM</b><span>' + esc(p.postId) + ' &mdash; PAGE ' + (pi + 1) + ' OF ' + posts.length + '</span></div></section>';
+    }).join('');
+    var css = 'body{font:12px "Segoe UI",Arial,sans-serif;color:#1A1D22;margin:0}' +
+      '.page{padding:26px 30px;page-break-after:always;position:relative;min-height:980px}' +
+      '.hd{border-bottom:3px solid #1A1D22;padding-bottom:6px;margin-bottom:12px}.hd .t{font:800 22px "Segoe UI";letter-spacing:.3px}.hd .s{font:600 14px "Consolas",monospace;color:#333}.hd .s2{font:12px "Consolas",monospace;color:#666}' +
+      '.pinrow{display:flex;gap:14px;align-items:flex-start;margin-bottom:6px}.pin{flex:1 1 auto;font-size:14px}.imap{width:260px;height:180px;object-fit:cover;border:1px solid #ccc;border-radius:4px}' +
+      '.condrow{display:flex;gap:34px;font:600 14px "Consolas",monospace;margin:4px 0 10px}.condrow .kv{display:flex;gap:8px}.condrow .k{color:#1A1D22}' +
+      '.loc{margin-bottom:12px}.grid5{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}.grid5 .k{display:block;font:700 9px "Consolas",monospace;color:#888;letter-spacing:.05em}.grid5 .v{display:block;font-size:12px}' +
+      '.box{border:1px solid #bbb;border-radius:5px;padding:8px 10px;margin-bottom:10px}.bh{font:700 11px "Consolas",monospace;letter-spacing:.06em;border-bottom:1px solid #ddd;padding-bottom:4px;margin-bottom:6px}' +
+      '.grid{display:grid;grid-template-columns:1fr 1fr;gap:3px 22px}.grid .kv{display:flex;gap:10px}.grid .k{flex:0 0 120px;font:700 9.5px "Consolas",monospace;color:#888;letter-spacing:.04em;align-self:center}.grid .v{font-size:12px}' +
+      '.phsec{margin-top:4px}.phs{display:flex;flex-wrap:wrap;gap:8px}.ph{position:relative}.ph img{height:200px;border:1px solid #ccc;border-radius:3px;display:block}.ph .cap{position:absolute;left:0;bottom:0;background:rgba(0,0,0,.55);color:#fff;font:500 8px "Consolas",monospace;padding:2px 4px}' +
+      '.ft{position:absolute;left:30px;right:30px;bottom:14px;border-top:1px solid #1A1D22;padding-top:6px;display:flex;justify-content:space-between;font:600 11px "Consolas",monospace;color:#333}' +
+      '@media print{.page{min-height:0}}';
+    var html = '<!doctype html><meta charset="utf-8"><title>' + esc(S.park) + ' — Sign Inventory Report</title><style>' + css + '</style>' + pages +
+      '<script>onload=function(){setTimeout(print,900)}<\/script>';
+    var w = window.open('', '_blank'); if (w) { w.document.write(html); w.document.close(); }
+  }
 
   // ---- downloads: CSV + KMZ -------------------------------------------------
   function download(name, blob) {
@@ -485,7 +538,7 @@
     $('sg-newpost').addEventListener('click', function () { var c = S.map.getCenter(), n = S.posts.reduce(function (m, p) { return Math.max(m, p.n); }, 0) + 1;
       var post = { id: 'sp' + Date.now(), n: n, photoIds: [], confirmed: false, label: '', lat: c.lat, lng: c.lng, route: '', lot: '', sta: null };
       S.posts.push(post); persist(); selectPost(post); });
-    $('sg-report').addEventListener('click', report);
+    $('sg-report').addEventListener('change', function () { var v = this.value; this.value = ''; if (v === 'basic') report(); else if (v === 'advanced') reportAdvanced(); });
     $('sg-csv').addEventListener('click', exportCSV);
     $('sg-kmz').addEventListener('click', exportKMZ);
     $('sg-merge').addEventListener('click', mergeSelected);
