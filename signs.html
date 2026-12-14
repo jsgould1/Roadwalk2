@@ -98,6 +98,7 @@
         <button id="sg-clear" class="ghost">Clear unconfirmed</button>
       </div>
       <div class="sg-group" id="sg-count">No park loaded.</div>
+      <div id="sg-parkchips" class="sg-parkchips"></div>
       <div id="sg-list"><div class="sg-empty">Pick a park, then <b>Detect posts</b>. Field photos are clustered by location &amp; time into candidate sign posts for you to confirm.</div></div>
     </aside>
 
@@ -156,9 +157,13 @@
     #sg-ed-body .sg-f input,#sg-ed-body .sg-f select{flex:1 1 auto;font:500 12px 'IBM Plex Sans';padding:4px 6px;border:1px solid #c7ccd2;border-radius:5px;background:#fff;color:#1A1D22}
     .leaflet-tooltip.sg-phototip{padding:2px;border:1px solid #16315E;border-radius:4px;box-shadow:0 2px 8px rgba(0,0,0,.35);background:#fff}
     .leaflet-tooltip.sg-phototip:before{display:none}
+    .sg-parkchips{display:flex;flex-wrap:wrap;gap:4px;padding:6px 10px 2px}
+    .sg-parkchips button{font:600 11px 'IBM Plex Sans';padding:3px 9px;border:1px solid #c7ccd2;border-radius:12px;background:#fff;color:#16315E;cursor:pointer}
+    .sg-parkchips button:hover{border-color:#16315E}
+    .sg-parkchips button.on{background:#16315E;color:#fff;border-color:#16315E}
   </style>
   <script src="lib/leaflet.js"></script>
   <script src="lib/jszip.min.js"></script>
-  <script src="modules/signs.js?v=10"></script>
+  <script src="modules/signs.js?v=11"></script>
 </body>
 </html>

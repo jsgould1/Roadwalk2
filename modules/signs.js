@@ -434,15 +434,29 @@
     Object.keys(S._knownParks).forEach(function (k) { if (!(k in parks)) parks[k] = 0; });   // parks with saved posts
     parksWithLinework().forEach(function (k) { if (!(k in parks)) parks[k] = 0; });           // parks with linework
     var names = Object.keys(parks).sort();
+    var cur = def || '*';
     var opts = ['<option value="*">All parks (' + S.pool.length + ')</option>'];
     names.forEach(function (k) { opts.push('<option value="' + k + '">' + esc(k) + ' (' + parks[k] + ')</option>'); });
     sel.innerHTML = opts.join('');
-    sel.value = def || '*';
+    sel.value = cur;
     sel.onchange = function () { selectScope(sel.value); };
+    // always-visible park filter (robust against native-dropdown render quirks with many parks)
+    var chips = $('sg-parkchips');
+    if (chips) {
+      var ch = ['<button data-k="*"' + (cur === '*' ? ' class="on"' : '') + '>All (' + S.pool.length + ')</button>'];
+      names.forEach(function (k) { ch.push('<button data-k="' + esc(k) + '"' + (cur === k ? ' class="on"' : '') + '>' + esc(k) + ' (' + parks[k] + ')</button>'); });
+      chips.innerHTML = ch.join('');
+      Array.prototype.forEach.call(chips.querySelectorAll('button'), function (b) { b.addEventListener('click', function () { selectScope(b.getAttribute('data-k')); }); });
+    }
+  }
+  function syncScopeUI() {
+    var sel = $('sg-park-sel'); if (sel) sel.value = S.scope;
+    var chips = $('sg-parkchips'); if (chips) Array.prototype.forEach.call(chips.querySelectorAll('button'), function (b) { b.classList.toggle('on', b.getAttribute('data-k') === S.scope); });
   }
   function selectScope(scope) {
     S.scope = scope; S.sel = null; S._fitted = false;
     S.photos = (scope === '*') ? S.pool : S.pool.filter(function (p) { return parkOf(p) === scope; });
+    syncScopeUI();
     renderAll(); renderDetail();
   }
   function scopeName() { return S.scope === '*' ? 'All Parks' : S.scope; }
