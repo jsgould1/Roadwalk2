@@ -58,8 +58,11 @@
   .sg-dbar .note{color:#aeb4bc;font-weight:500;flex:1 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .sg-dbar button{font:600 11px "IBM Plex Sans";color:#fff;background:#4a525b;border:0;border-radius:6px;padding:4px 9px;cursor:pointer}
   .sg-dbar button.danger{background:#C0392B}
-  .sg-strip{flex:1 1 auto;display:flex;gap:8px;padding:10px;overflow-x:auto;align-items:flex-start}
-  .sg-thumb{position:relative;flex:0 0 auto;height:100%;max-height:150px;border-radius:6px;overflow:hidden;border:2px solid transparent;background:#1b1f24}
+  .sg-strip{flex:1 1 auto;display:flex;gap:10px;padding:10px;overflow-x:auto;align-items:flex-start}
+  .sg-sign{display:flex;gap:4px;padding:3px;border-radius:8px;border:2px solid transparent;flex:0 0 auto}
+  .sg-sign.multi{border-color:#B8860B;background:rgba(184,134,11,.16)}
+  .sg-thumb{position:relative;flex:0 0 auto;height:100%;max-height:150px;border-radius:6px;overflow:hidden;border:2px solid transparent;background:#1b1f24;cursor:pointer}
+  .sg-thumb.selp{border-color:#2E86DE;box-shadow:0 0 0 2px #2E86DE}
   .sg-thumb img{height:100%;max-height:150px;display:block}
   .sg-thumb.cover{border-color:var(--accent)}
   .sg-thumb .x{position:absolute;top:3px;right:3px;width:18px;height:18px;border-radius:50%;background:rgba(0,0,0,.6);color:#fff;border:0;cursor:pointer;font:700 11px sans-serif;line-height:1}
@@ -115,6 +118,8 @@
           <span>POST</span>
           <input class="lbl" id="sg-label" placeholder="label (e.g. Post 3 — stop + 2 guide signs)" disabled>
           <span class="note" id="sg-dnote">Select a post to see its sign photos.</span>
+          <button id="sg-group" disabled title="Group the selected photos into ONE sign (wide/mid/close of the same sign)">⌸ Group</button>
+          <button id="sg-ungroup" disabled title="Split the selected grouped sign back to one sign per photo">⎘ Ungroup</button>
           <button id="sg-confirm" disabled>✓ Confirm</button>
           <button id="sg-delete" class="danger" disabled>Delete</button>
         </div>
@@ -125,6 +130,6 @@
 
   <script src="lib/leaflet.js"></script>
   <script src="lib/jszip.min.js"></script>
-  <script src="modules/signs.js?v=2"></script>
+  <script src="modules/signs.js?v=3"></script>
 </body>
 </html>

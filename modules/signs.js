@@ -13,7 +13,7 @@
 
   var S = { allPhotos: [], park: '', photos: [], posts: [], sel: null, multi: {},
             map: null, base: null, photoLayer: null, postLayer: null,
-            radius: 12, gap: 45, assignMode: false, multi: {} };
+            radius: 12, gap: 45, assignMode: false, multi: {}, selPhotos: {} };
 
   // ---- IndexedDB helpers ----------------------------------------------------
   function readAll(dbName, store) {
@@ -72,6 +72,7 @@
     return [la / list.length, lo / list.length];
   }
   function parseTs(ts) { if (ts == null) return 0; var n = (typeof ts === 'number') ? ts : Date.parse(ts); return isFinite(n) ? n : 0; }
+  function minTs(sign) { return sign.photoIds.reduce(function (m, id) { var t = parseTs((photoById(id) || {}).ts); return (m === 0 || (t && t < m)) ? t : m; }, 0); }
   function mode(arr) { var m = {}, best = '', bc = 0; arr.forEach(function (v) { if (!v) return; m[v] = (m[v] || 0) + 1; if (m[v] > bc) { bc = m[v]; best = v; } }); return best; }
   function median(arr) { arr = arr.filter(function (v) { return isFinite(v); }).sort(function (a, b) { return a - b; }); return arr.length ? arr[Math.floor(arr.length / 2)] : null; }
   function fmtSta(ft) { if (!isFinite(ft)) return ''; var v = Math.round(ft); return Math.floor(v / 100) + '+' + ('0' + (v % 100)).slice(-2); }
@@ -87,7 +88,9 @@
       var sign = 0;
       list.forEach(function (p, i) {
         p.postId = id + '_POST-' + pad4(i + 1);
-        p.signIds = p.photoIds.map(function () { sign++; return id + '_Sign-' + pad4(sign); });
+        ensureSigns(p);
+        p.signs.sort(function (a, b) { return minTs(a) - minTs(b); });
+        p.signs.forEach(function (sg) { sign++; sg.sid = id + '_Sign-' + pad4(sign); });
       });
     });
   }
@@ -132,10 +135,9 @@
   }
   function onPhotoClick(p) {
     if (!S.sel) { selectPost(postOfPhoto(p.id)); return; }   // no active post: jump to the photo's post
-    var idx = S.sel.photoIds.indexOf(p.id);
-    if (idx >= 0) { S.sel.photoIds.splice(idx, 1); }         // toggle membership in the selected post
-    else { var o = postOfPhoto(p.id); if (o) o.photoIds.splice(o.photoIds.indexOf(p.id), 1); S.sel.photoIds.push(p.id); }
-    recalcPost(S.sel); persist(); renderAll();
+    if (S.sel.photoIds.indexOf(p.id) >= 0) { removePhotoFromPost(S.sel, p.id); }   // toggle membership
+    else { var o = postOfPhoto(p.id); if (o) removePhotoFromPost(o, p.id); S.sel.signs.push({ photoIds: [p.id] }); syncPhotoIds(S.sel); }
+    recalcPost(S.sel); persist(); renderAll(); renderDetail();
   }
 
   // ---- detection (clustering) ----------------------------------------------
@@ -150,8 +152,18 @@
   }
   function makePost(list, n) {
     var post = { id: 'sp' + Date.now() + Math.random().toString(36).slice(2, 6), n: n,
-      photoIds: list.map(function (p) { return p.id; }), confirmed: false, label: '' };
+      photoIds: list.map(function (p) { return p.id; }),
+      signs: list.map(function (p) { return { photoIds: [p.id] }; }),   // one sign per photo by default
+      confirmed: false, label: '' };
     recalcPost(post); return post;
+  }
+  // A post owns SIGNS; each sign has 1+ photos (wide/mid/close of the same physical sign).
+  function ensureSigns(post) { if (!post.signs) post.signs = (post.photoIds || []).map(function (id) { return { photoIds: [id] }; }); }
+  function syncPhotoIds(post) { post.photoIds = []; post.signs.forEach(function (s) { s.photoIds.forEach(function (id) { post.photoIds.push(id); }); }); }
+  function removePhotoFromPost(post, id) {
+    post.signs.forEach(function (s) { s.photoIds = s.photoIds.filter(function (x) { return x !== id; }); });
+    post.signs = post.signs.filter(function (s) { return s.photoIds.length; });
+    syncPhotoIds(post);
   }
   function detect() {
     S.posts = S.posts.filter(function (p) { return p.confirmed; });   // keep confirmed, re-detect the rest
@@ -206,29 +218,36 @@
     });
   }
   function selectPost(post) {
-    S.sel = post || null;
+    S.sel = post || null; S.selPhotos = {};
     if (S.sel && S.map && isFinite(S.sel.lat)) S.map.panTo([S.sel.lat, S.sel.lng]);
     renderAll(); renderDetail();
   }
   function renderDetail() {
     var strip = $('sg-strip'), lbl = $('sg-label');
-    $('sg-confirm').disabled = $('sg-delete').disabled = lbl.disabled = !S.sel;
+    $('sg-confirm').disabled = $('sg-delete').disabled = lbl.disabled = $('sg-group').disabled = $('sg-ungroup').disabled = !S.sel;
     if (!S.sel) { strip.innerHTML = '<div class="sg-dempty">No post selected. Select a post, then click photo dots on the map to add/remove them.</div>'; $('sg-dnote').textContent = 'Select a post to see its sign photos.'; lbl.value = ''; return; }
     lbl.value = S.sel.label || '';
     $('sg-confirm').textContent = S.sel.confirmed ? '✓ Confirmed' : '✓ Confirm';
     $('sg-dnote').textContent = (S.sel.postId || '') + '  ·  ' + (S.sel.route || S.sel.lot || '') + (isFinite(S.sel.sta) ? '  STA ' + fmtSta(S.sel.sta) : '') + '  ·  click map dots to assign';
-    var ph = S.sel.photoIds.map(photoById).filter(Boolean);
-    if (!ph.length) { strip.innerHTML = '<div class="sg-dempty">No photos on this post.</div>'; return; }
-    strip.innerHTML = ph.map(function (p, i) {
-      var src = p.dataUrl || '', sid = (S.sel.signIds && S.sel.signIds[i]) || p._name || p.id;
-      return '<div class="sg-thumb' + (i === 0 ? ' cover' : '') + '" data-id="' + p.id + '">' +
-        (src ? '<img src="' + src + '" alt="">' : '<div class="sg-dempty" style="width:120px;height:120px">no image</div>') +
-        '<button class="x" title="Remove from post">×</button>' +
-        '<span class="cap">' + esc(sid) + '</span></div>';
+    assignIds();
+    if (!S.sel.signs || !S.sel.signs.length) { strip.innerHTML = '<div class="sg-dempty">No photos on this post.</div>'; return; }
+    strip.innerHTML = S.sel.signs.map(function (sg) {
+      var thumbs = sg.photoIds.map(function (id, j) {
+        var p = photoById(id) || {}, src = p.dataUrl || '', selc = S.selPhotos[id] ? ' selp' : '';
+        return '<div class="sg-thumb' + (j === 0 ? ' cover' : '') + selc + '" data-id="' + id + '">' +
+          (src ? '<img src="' + src + '" alt="">' : '<div class="sg-dempty" style="width:110px;height:110px">no image</div>') +
+          '<button class="x" title="Remove from post">×</button>' +
+          '<span class="cap">' + esc(j === 0 ? (sg.sid || '') : (p._name || '')) + '</span></div>';
+      }).join('');
+      return '<div class="sg-sign' + (sg.photoIds.length > 1 ? ' multi' : '') + '" title="' + esc(sg.sid || '') + '">' + thumbs + '</div>';
     }).join('');
+    Array.prototype.forEach.call(strip.querySelectorAll('.sg-thumb'), function (t) {
+      t.addEventListener('click', function (e) { if (e.target.classList.contains('x')) return;
+        var id = t.getAttribute('data-id'); if (S.selPhotos[id]) delete S.selPhotos[id]; else S.selPhotos[id] = true; renderDetail(); });
+    });
     Array.prototype.forEach.call(strip.querySelectorAll('.sg-thumb .x'), function (x) {
       x.addEventListener('click', function (e) { e.stopPropagation(); var id = x.parentNode.getAttribute('data-id');
-        S.sel.photoIds = S.sel.photoIds.filter(function (q) { return q !== id; }); recalcPost(S.sel); persist(); renderAll(); renderDetail(); });
+        delete S.selPhotos[id]; removePhotoFromPost(S.sel, id); recalcPost(S.sel); persist(); renderAll(); renderDetail(); });
     });
   }
   function renderAll() { assignIds(); renderList(); renderMap(); }
@@ -249,7 +268,7 @@
     S.park = park; S.sel = null; S._fitted = false;
     S.photos = S.allPhotos.filter(function (p) { return p.rip_park === park; });
     _byId = {}; S.photos.forEach(function (p) { _byId[p.id] = p; });
-    loadPosts(park).then(function (posts) { S.posts = posts || []; renderAll(); renderDetail(); });
+    loadPosts(park).then(function (posts) { S.posts = posts || []; S.posts.forEach(function (p) { ensureSigns(p); syncPhotoIds(p); }); renderAll(); renderDetail(); });
   }
 
   // ---- report ---------------------------------------------------------------
@@ -281,16 +300,17 @@
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 8000);
   }
   function csvCell(v) { v = (v == null ? '' : String(v)); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
-  function buildCSV() {                       // one row per SIGN (photo), located at its post
+  function buildCSV() {                       // one row per SIGN (a sign may have several photos)
     assignIds();
-    var cols = ['Sign ID', 'Post ID', 'Park', 'Route', 'Route Name', 'Lot', 'Station', 'Latitude', 'Longitude', 'Bearing', 'Description', 'Photo', 'Timestamp', 'Confirmed'];
+    var cols = ['Sign ID', 'Post ID', 'Park', 'Route', 'Route Name', 'Lot', 'Station', 'Latitude', 'Longitude', 'Bearing', 'Description', 'Photo Count', 'Photos', 'Timestamp', 'Confirmed'];
     var rows = [cols.join(',')];
     S.posts.slice().sort(function (a, b) { return String(a.postId).localeCompare(String(b.postId)); }).forEach(function (p) {
-      p.photoIds.forEach(function (pid, i) {
-        var ph = photoById(pid) || {};
-        rows.push([p.signIds[i], p.postId, S.park, p.route || '', p.route_name || '', p.lot || '',
+      (p.signs || []).forEach(function (sg) {
+        var cover = photoById(sg.photoIds[0]) || {};
+        var names = sg.photoIds.map(function (id) { return (photoById(id) || {})._name || id; }).join('; ');
+        rows.push([sg.sid, p.postId, S.park, p.route || '', p.route_name || '', p.lot || '',
           isFinite(p.sta) ? fmtSta(p.sta) : '', (p.lat != null ? p.lat.toFixed(7) : ''), (p.lng != null ? p.lng.toFixed(7) : ''),
-          (ph.bearing != null ? ph.bearing : ''), ph.description || '', ph._name || '', ph.ts || '', p.confirmed ? 'Y' : 'N'
+          (cover.bearing != null ? cover.bearing : ''), cover.description || '', sg.photoIds.length, names, cover.ts || '', p.confirmed ? 'Y' : 'N'
         ].map(csvCell).join(','));
       });
     });
@@ -304,13 +324,18 @@
     S.posts.forEach(function (p) {
       if (!isFinite(p.lat) || !isFinite(p.lng)) return;
       var imgs = '';
-      p.photoIds.forEach(function (pid, k) {
-        var ph = photoById(pid); if (!ph || !ph.dataUrl) return;
-        var m = /^data:([^;]+);base64,(.*)$/.exec(ph.dataUrl); if (!m) return;
-        var ext = (m[1].split('/')[1] || 'jpg').replace('svg+xml', 'svg').replace('jpeg', 'jpg');
-        var fn = p.signIds[k] + '.' + ext;
-        files.file(fn, m[2], { base64: true });
-        imgs += '<p><b>' + p.signIds[k] + '</b> &mdash; ' + (ph.description || '') + '<br/><img src="files/' + fn + '" width="320"/></p>';
+      (p.signs || []).forEach(function (sg) {
+        var simgs = '';
+        sg.photoIds.forEach(function (pid, k) {
+          var ph = photoById(pid); if (!ph || !ph.dataUrl) return;
+          var m = /^data:([^;]+);base64,(.*)$/.exec(ph.dataUrl); if (!m) return;
+          var ext = (m[1].split('/')[1] || 'jpg').replace('svg+xml', 'svg').replace('jpeg', 'jpg');
+          var fn = sg.sid + (k ? '_' + (k + 1) : '') + '.' + ext;
+          files.file(fn, m[2], { base64: true });
+          simgs += '<img src="files/' + fn + '" width="300"/> ';
+        });
+        var cover = photoById(sg.photoIds[0]) || {};
+        imgs += '<p><b>' + sg.sid + '</b> &mdash; ' + (cover.description || '') + ' (' + sg.photoIds.length + ' photo' + (sg.photoIds.length > 1 ? 's' : '') + ')<br/>' + simgs + '</p>';
       });
       var head = (p.route ? 'Route ' + p.route : (p.lot ? 'Lot ' + p.lot : '')) + (isFinite(p.sta) ? '  STA ' + fmtSta(p.sta) : '');
       var desc = '<![CDATA[<b>' + head + '</b><br/>' + p.photoIds.length + ' sign image(s)' + (p.confirmed ? '' : ' (unconfirmed)') + (p.label ? '<br/>' + p.label : '') + '<br/>' + imgs + ']]>';
@@ -334,6 +359,25 @@
     S.posts = S.posts.filter(function (p) { return p === base || ids.indexOf(p.id) < 0; });
     recalcPost(base); S.multi = {}; renumber(); persist(); selectPost(base);
   }
+  // ---- sign grouping within a post (combine wide/mid/close of one sign) ------
+  function groupSigns() {
+    if (!S.sel) return;
+    var ids = Object.keys(S.selPhotos).filter(function (id) { return S.selPhotos[id] && S.sel.photoIds.indexOf(id) >= 0; });
+    if (ids.length < 2) { alert('Click 2+ photos (in this post) to select them, then Group into one sign.'); return; }
+    ids.sort(function (a, b) { return parseTs((photoById(a) || {}).ts) - parseTs((photoById(b) || {}).ts); });
+    S.sel.signs.forEach(function (s) { s.photoIds = s.photoIds.filter(function (id) { return ids.indexOf(id) < 0; }); });
+    S.sel.signs = S.sel.signs.filter(function (s) { return s.photoIds.length; });
+    S.sel.signs.push({ photoIds: ids });
+    syncPhotoIds(S.sel); S.selPhotos = {}; persist(); renderAll(); renderDetail();
+  }
+  function ungroupSigns() {
+    if (!S.sel) return;
+    var touched = S.sel.signs.filter(function (s) { return s.photoIds.length > 1 && s.photoIds.some(function (id) { return S.selPhotos[id]; }); });
+    if (!touched.length) { alert('Select a photo inside a grouped sign, then Ungroup to split it.'); return; }
+    var keep = S.sel.signs.filter(function (s) { return touched.indexOf(s) < 0; });
+    touched.forEach(function (s) { s.photoIds.forEach(function (id) { keep.push({ photoIds: [id] }); }); });
+    S.sel.signs = keep; syncPhotoIds(S.sel); S.selPhotos = {}; persist(); renderAll(); renderDetail();
+  }
 
   // ---- init -----------------------------------------------------------------
   function init() {
@@ -354,6 +398,8 @@
     $('sg-csv').addEventListener('click', exportCSV);
     $('sg-kmz').addEventListener('click', exportKMZ);
     $('sg-merge').addEventListener('click', mergeSelected);
+    $('sg-group').addEventListener('click', groupSigns);
+    $('sg-ungroup').addEventListener('click', ungroupSigns);
     initHSplit();
     // load everything
     Promise.all([readAll(PHOTO_DB, PHOTO_STORE), readBundle()]).then(function (r) {
