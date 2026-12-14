@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RoadWalk2 — Signs</title>
+<link rel="stylesheet" href="lib/leaflet.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root{ --blue:#16315E; --ink:#1A1D22; --paper:#FBFAF6; --rule:#DDD7C8; --mute:#9BA0A8; --accent:#B8860B; }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;font-family:"IBM Plex Sans",system-ui,sans-serif;color:var(--ink);background:#EEF0F2}
+  .hdr{display:flex;align-items:center;gap:14px;background:var(--blue);color:#fff;padding:0 16px;height:54px;flex:0 0 auto}
+  .hdr .brand{font-weight:800;letter-spacing:.3px}
+  .hdr .brand small{font-weight:400;opacity:.75;margin-left:8px}
+  .hdr .crumb{font:600 12px "IBM Plex Mono",monospace;opacity:.85;margin-left:6px}
+  .hdr .sp{flex:1 1 auto}
+  .hdr a.back,.hdr button{font:600 12px "IBM Plex Sans";color:#fff;background:rgba(255,255,255,.12);border:0;border-radius:7px;padding:7px 12px;cursor:pointer;text-decoration:none}
+  .hdr a.back:hover,.hdr button:hover{background:rgba(255,255,255,.22)}
+  .hdr #sg-report{background:#B8860B}
+  .hdr select{font:600 12px 'IBM Plex Sans';background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:6px;padding:4px 8px}
+  .wrap{display:flex;height:calc(100% - 54px)}
+  .nav{width:310px;flex:0 0 auto;background:var(--paper);border-right:1px solid var(--rule);overflow:auto;display:flex;flex-direction:column}
+  .sg-controls{padding:10px 12px;border-bottom:1px solid var(--rule);background:#fff}
+  .sg-controls h4{margin:0 0 8px;font:700 11px "IBM Plex Mono",monospace;letter-spacing:.06em;color:var(--mute)}
+  .sg-controls label{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:#5b6673;margin:5px 0}
+  .sg-controls input[type=range]{width:130px}
+  .sg-controls .val{font:600 11px "IBM Plex Mono",monospace;color:var(--blue);min-width:42px;text-align:right}
+  .sg-controls button{width:100%;margin-top:8px;font:600 12px "IBM Plex Sans";color:#fff;background:#16315E;border:0;border-radius:7px;padding:8px;cursor:pointer}
+  .sg-controls button:hover{background:#1e4482}
+  .sg-controls .ghost{background:#fff;color:#16315E;border:1px solid #16315E}
+  .sg-group{font:700 10.5px "IBM Plex Mono",monospace;letter-spacing:.06em;color:var(--mute);padding:10px 12px 4px}
+  #sg-list{flex:1 1 auto;overflow:auto}
+  .sg-row{display:flex;align-items:center;gap:8px;padding:7px 12px;cursor:pointer;border-left:3px solid transparent}
+  .sg-row:hover{background:#fff}
+  .sg-row.sel{background:#fff;border-left-color:var(--accent)}
+  .sg-badge{width:22px;height:22px;flex:0 0 auto;border-radius:50%;background:var(--accent);color:#fff;font:700 11px "IBM Plex Mono",monospace;display:flex;align-items:center;justify-content:center}
+  .sg-badge.unconf{background:#9BA0A8}
+  .sg-meta{flex:1 1 auto;min-width:0}
+  .sg-meta .t{font:600 12px "IBM Plex Sans";color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sg-meta .s{font:500 10.5px "IBM Plex Mono",monospace;color:#5b6673}
+  .sg-ph{font:600 10.5px "IBM Plex Mono",monospace;color:#B8860B;flex:0 0 auto}
+  .sg-empty{padding:22px 16px;color:#5b6673;font-size:13px;line-height:1.5}
+  .main{flex:1 1 auto;display:flex;flex-direction:column;min-width:0}
+  .toolbar{display:flex;align-items:center;gap:12px;padding:7px 12px;background:#fff;border-bottom:1px solid var(--rule);font-size:12px;flex:0 0 auto;flex-wrap:wrap}
+  .toolbar label{display:flex;align-items:center;gap:6px;color:#5b6673}
+  .toolbar button{font:600 11px 'IBM Plex Sans';border-radius:6px;padding:5px 10px;cursor:pointer;border:1px solid #16315E;background:#fff;color:#16315E}
+  .toolbar button.primary{background:#16315E;color:#fff;border:0}
+  .pane{position:relative;overflow:hidden;min-width:60px;flex:1 1 auto}
+  #sg-map{position:absolute;inset:0}
+  .hsplit{flex:0 0 6px;cursor:row-resize;background:var(--rule)}
+  .hsplit:hover{background:var(--accent)}
+  #sg-detail{flex:0 0 200px;background:#2c3138;color:#e7eaee;display:flex;flex-direction:column;min-height:120px}
+  .sg-dbar{display:flex;align-items:center;gap:8px;padding:6px 10px;background:#3a4047;font:600 11px "IBM Plex Sans";flex:0 0 auto}
+  .sg-dbar input.lbl{flex:0 0 220px;font:600 12px "IBM Plex Sans";padding:3px 7px;border-radius:5px;border:1px solid #6b727b;background:#fff;color:#1A1D22}
+  .sg-dbar .note{color:#aeb4bc;font-weight:500;flex:1 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sg-dbar button{font:600 11px "IBM Plex Sans";color:#fff;background:#4a525b;border:0;border-radius:6px;padding:4px 9px;cursor:pointer}
+  .sg-dbar button.danger{background:#C0392B}
+  .sg-strip{flex:1 1 auto;display:flex;gap:8px;padding:10px;overflow-x:auto;align-items:flex-start}
+  .sg-thumb{position:relative;flex:0 0 auto;height:100%;max-height:150px;border-radius:6px;overflow:hidden;border:2px solid transparent;background:#1b1f24}
+  .sg-thumb img{height:100%;max-height:150px;display:block}
+  .sg-thumb.cover{border-color:var(--accent)}
+  .sg-thumb .x{position:absolute;top:3px;right:3px;width:18px;height:18px;border-radius:50%;background:rgba(0,0,0,.6);color:#fff;border:0;cursor:pointer;font:700 11px sans-serif;line-height:1}
+  .sg-thumb .cap{position:absolute;left:0;right:0;bottom:0;background:rgba(0,0,0,.55);color:#fff;font:500 9px "IBM Plex Mono",monospace;padding:2px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sg-dempty{flex:1 1 auto;display:flex;align-items:center;justify-content:center;color:#aeb4bc;font-size:12px;text-align:center;padding:16px}
+  .sg-pin{background:var(--accent);color:#fff;border:2px solid #fff;border-radius:50%;width:22px;height:22px;display:flex;align-items:center;justify-content:center;font:700 11px "IBM Plex Mono",monospace;box-shadow:0 1px 4px rgba(0,0,0,.5)}
+  .sg-pin.unconf{background:#9BA0A8}
+  .sg-pin.sel{outline:3px solid #2E86DE}
+</style>
+</head>
+<body>
+  <div class="hdr">
+    <span class="brand">AECOM <small>Delivering a better world</small></span>
+    <span class="crumb">RoadWalk2 · SIGNS</span>
+    <span class="crumb">—</span>
+    <select id="sg-park-sel" title="Choose a park"></select>
+    <span class="sp"></span>
+    <button id="sg-report" title="Generate a sign-inventory report (post list + images)">🪧 Report</button>
+    <a class="back" href="index.html" title="Back to the inspection app">← RoadWalk2</a>
+  </div>
+
+  <div class="wrap">
+    <aside class="nav">
+      <div class="sg-controls">
+        <h4>DETECT SIGN POSTS</h4>
+        <label>Group radius <span><input type="range" id="sg-radius" min="2" max="40" step="1" value="12"><span class="val" id="sg-radius-v">12 m</span></span></label>
+        <label>Time gap <span><input type="range" id="sg-gap" min="5" max="300" step="5" value="45"><span class="val" id="sg-gap-v">45 s</span></span></label>
+        <button id="sg-detect">🔍 Detect posts from photos</button>
+        <button id="sg-clear" class="ghost">Clear unconfirmed</button>
+      </div>
+      <div class="sg-group" id="sg-count">No park loaded.</div>
+      <div id="sg-list"><div class="sg-empty">Pick a park, then <b>Detect posts</b>. Field photos are clustered by location &amp; time into candidate sign posts for you to confirm.</div></div>
+    </aside>
+
+    <section class="main">
+      <div class="toolbar">
+        <label>Base
+          <select id="sg-base"><option value="esri">Esri Aerial</option><option value="osm">OSM Street</option></select>
+        </label>
+        <label>Opacity <input type="range" id="sg-opacity" min="0" max="1" step="0.05" value="1" style="width:110px"></label>
+        <button id="sg-newpost" title="Create an empty post at the map center, then drag photos onto it">➕ New post</button>
+        <button id="sg-merge" title="Merge the selected posts into one">⛓ Merge selected</button>
+        <span style="flex:1 1 auto"></span>
+        <span id="sg-hint" style="color:#9BA0A8;font-size:11px"></span>
+      </div>
+      <div class="pane" id="sg-mapwrap"><div id="sg-map"></div></div>
+      <div class="hsplit" id="sg-hsplit" title="Drag to resize"></div>
+      <div id="sg-detail">
+        <div class="sg-dbar">
+          <span>POST</span>
+          <input class="lbl" id="sg-label" placeholder="label (e.g. Post 3 — stop + 2 guide signs)" disabled>
+          <span class="note" id="sg-dnote">Select a post to see its sign photos.</span>
+          <button id="sg-confirm" disabled>✓ Confirm</button>
+          <button id="sg-delete" class="danger" disabled>Delete</button>
+        </div>
+        <div class="sg-strip" id="sg-strip"><div class="sg-dempty">No post selected.</div></div>
+      </div>
+    </section>
+  </div>
+
+  <script src="lib/leaflet.js"></script>
+  <script src="modules/signs.js?v=1"></script>
+</body>
+</html>

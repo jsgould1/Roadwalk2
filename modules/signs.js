@@ -1,0 +1,294 @@
+/* RoadWalk2 — Signs module (sibling page, shares the app's IndexedDB).
+ * Clusters field photos (RoadWalk2GeoPhotos_v1/geophotos) by location + time into
+ * candidate SIGN POSTS, snaps each to its route/station (already on the photos),
+ * lets you confirm/edit/assign, persists to roadwalk2_signs, and prints a report.
+ * Offline / on-device only — no cloud. */
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var FT_PER_DEG = 364000;
+  var PHOTO_DB = 'RoadWalk2GeoPhotos_v1', PHOTO_STORE = 'geophotos';
+  var ACTIVE_DB = 'roadwalk2-active-v1', ACTIVE_STORE = 'active-project';
+  var SIGN_DB = 'roadwalk2_signs', SIGN_STORE = 'signs';
+
+  var S = { allPhotos: [], park: '', photos: [], posts: [], sel: null, multi: {},
+            map: null, base: null, photoLayer: null, postLayer: null,
+            radius: 12, gap: 45, assignMode: false };
+
+  // ---- IndexedDB helpers ----------------------------------------------------
+  function readAll(dbName, store) {
+    return new Promise(function (res) {
+      var rq = indexedDB.open(dbName);
+      rq.onsuccess = function (e) {
+        var db = e.target.result;
+        if (!db.objectStoreNames.contains(store)) { res([]); return; }
+        var g = db.transaction(store, 'readonly').objectStore(store).getAll();
+        g.onsuccess = function () { res(g.result || []); }; g.onerror = function () { res([]); };
+      };
+      rq.onerror = function () { res([]); };
+    });
+  }
+  function readBundle() {
+    return new Promise(function (res) {
+      var rq = indexedDB.open(ACTIVE_DB);
+      rq.onsuccess = function (e) {
+        var db = e.target.result;
+        if (!db.objectStoreNames.contains(ACTIVE_STORE)) { res(null); return; }
+        var g = db.transaction(ACTIVE_STORE, 'readonly').objectStore(ACTIVE_STORE).get('bundle');
+        g.onsuccess = function () { res(g.result || null); }; g.onerror = function () { res(null); };
+      };
+      rq.onerror = function () { res(null); };
+    });
+  }
+  function signsDB() {
+    return new Promise(function (res, rej) {
+      var rq = indexedDB.open(SIGN_DB, 1);
+      rq.onupgradeneeded = function () { var db = rq.result; if (!db.objectStoreNames.contains(SIGN_STORE)) db.createObjectStore(SIGN_STORE, { keyPath: 'id' }); };
+      rq.onsuccess = function () { res(rq.result); }; rq.onerror = function () { rej(rq.error); };
+    });
+  }
+  function loadPosts(park) {
+    return signsDB().then(function (db) {
+      return new Promise(function (res) {
+        var g = db.transaction(SIGN_STORE, 'readonly').objectStore(SIGN_STORE).get(park);
+        g.onsuccess = function () { res((g.result && g.result.posts) || []); }; g.onerror = function () { res([]); };
+      });
+    }).catch(function () { return []; });
+  }
+  function persist() {
+    if (!S.park) return;
+    signsDB().then(function (db) {
+      try { db.transaction(SIGN_STORE, 'readwrite').objectStore(SIGN_STORE).put({ id: S.park, posts: S.posts }); } catch (e) {}
+    });
+  }
+
+  // ---- geo helpers ----------------------------------------------------------
+  function distM(a, b) {                     // a,b = [lat,lng] -> meters
+    var la = (a[0] + b[0]) / 2 * Math.PI / 180;
+    return Math.hypot((a[1] - b[1]) * Math.cos(la) * 111320, (a[0] - b[0]) * 110540);
+  }
+  function centroid(list) {
+    var la = 0, lo = 0; list.forEach(function (p) { la += p.lat; lo += p.lng; });
+    return [la / list.length, lo / list.length];
+  }
+  function parseTs(ts) { if (ts == null) return 0; var n = (typeof ts === 'number') ? ts : Date.parse(ts); return isFinite(n) ? n : 0; }
+  function mode(arr) { var m = {}, best = '', bc = 0; arr.forEach(function (v) { if (!v) return; m[v] = (m[v] || 0) + 1; if (m[v] > bc) { bc = m[v]; best = v; } }); return best; }
+  function median(arr) { arr = arr.filter(function (v) { return isFinite(v); }).sort(function (a, b) { return a - b; }); return arr.length ? arr[Math.floor(arr.length / 2)] : null; }
+  function fmtSta(ft) { if (!isFinite(ft)) return ''; var v = Math.round(ft); return Math.floor(v / 100) + '+' + ('0' + (v % 100)).slice(-2); }
+
+  // ---- map ------------------------------------------------------------------
+  function initMap() {
+    if (S.map) return;
+    S.map = L.map('sg-map', { zoomControl: true, preferCanvas: true }).setView([35.6, -82], 13);
+    setBase('esri');
+    S.photoLayer = L.layerGroup().addTo(S.map);
+    S.postLayer = L.layerGroup().addTo(S.map);
+    var o = $('sg-opacity'); if (o) o.addEventListener('input', function () { if (S.base) S.base.setOpacity(parseFloat(o.value)); });
+    var b = $('sg-base'); if (b) b.addEventListener('change', function () { setBase(b.value); });
+  }
+  function setBase(kind) {
+    if (S.base) { S.map.removeLayer(S.base); S.base = null; }
+    var url = kind === 'osm' ? 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
+      : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+    var op = $('sg-opacity');
+    S.base = L.tileLayer(url, { maxZoom: 22, maxNativeZoom: 19, opacity: op ? parseFloat(op.value) : 1,
+      attribution: kind === 'osm' ? '© OpenStreetMap' : 'Tiles © Esri' }).addTo(S.map);
+  }
+  function postOfPhoto(id) { for (var i = 0; i < S.posts.length; i++) if (S.posts[i].photoIds.indexOf(id) >= 0) return S.posts[i]; return null; }
+  function renderMap() {
+    S.photoLayer.clearLayers(); S.postLayer.clearLayers();
+    var bounds = [];
+    S.photos.forEach(function (p) {
+      if (!isFinite(p.lat) || !isFinite(p.lng)) return;
+      bounds.push([p.lat, p.lng]);
+      var owner = postOfPhoto(p.id), inSel = S.sel && owner === S.sel;
+      var color = inSel ? '#B8860B' : (owner ? '#5b6673' : '#cfd4da');
+      L.circleMarker([p.lat, p.lng], { radius: 4, weight: 1, color: '#fff', fillColor: color, fillOpacity: 0.95 })
+        .on('click', function () { onPhotoClick(p); }).addTo(S.photoLayer);
+    });
+    S.posts.forEach(function (post, i) {
+      if (!isFinite(post.lat) || !isFinite(post.lng)) return;
+      var cls = 'sg-pin' + (post.confirmed ? '' : ' unconf') + (S.sel === post ? ' sel' : '');
+      var icon = L.divIcon({ className: '', html: '<div class="' + cls + '">' + post.n + '</div>', iconSize: [22, 22], iconAnchor: [11, 11] });
+      L.marker([post.lat, post.lng], { icon: icon }).on('click', function () { selectPost(post); }).addTo(S.postLayer);
+    });
+    if (bounds.length && !S._fitted) { try { S.map.fitBounds(bounds, { padding: [40, 40], maxZoom: 18 }); S._fitted = true; } catch (e) {} }
+  }
+  function onPhotoClick(p) {
+    if (!S.sel) { selectPost(postOfPhoto(p.id)); return; }   // no active post: jump to the photo's post
+    var idx = S.sel.photoIds.indexOf(p.id);
+    if (idx >= 0) { S.sel.photoIds.splice(idx, 1); }         // toggle membership in the selected post
+    else { var o = postOfPhoto(p.id); if (o) o.photoIds.splice(o.photoIds.indexOf(p.id), 1); S.sel.photoIds.push(p.id); }
+    recalcPost(S.sel); persist(); renderAll();
+  }
+
+  // ---- detection (clustering) ----------------------------------------------
+  function recalcPost(post) {
+    var ph = post.photoIds.map(photoById).filter(Boolean);
+    if (!ph.length) return;
+    var c = centroid(ph); post.lat = c[0]; post.lng = c[1];
+    post.route = mode(ph.map(function (p) { return p.rip_route; }));
+    post.route_name = mode(ph.map(function (p) { return p.rip_route_name; }));
+    post.lot = mode(ph.map(function (p) { return p.rip_lot; }));
+    post.sta = median(ph.map(function (p) { return p.rip_route_sta; }));
+  }
+  function makePost(list, n) {
+    var post = { id: 'sp' + Date.now() + Math.random().toString(36).slice(2, 6), n: n,
+      photoIds: list.map(function (p) { return p.id; }), confirmed: false, label: '' };
+    recalcPost(post); return post;
+  }
+  function detect() {
+    S.posts = S.posts.filter(function (p) { return p.confirmed; });   // keep confirmed, re-detect the rest
+    var assigned = {}; S.posts.forEach(function (p) { p.photoIds.forEach(function (id) { assigned[id] = 1; }); });
+    var pool = S.photos.filter(function (p) { return isFinite(p.lat) && isFinite(p.lng) && !assigned[p.id]; });
+    pool.forEach(function (p) { p._t = parseTs(p.ts); });
+    pool.sort(function (a, b) { return (a._t - b._t) || String(a.id).localeCompare(String(b.id)); });
+    var clusters = [], cur = null;
+    pool.forEach(function (p) {
+      if (cur) {
+        var d = distM([p.lat, p.lng], centroid(cur));
+        var gapOk = (p._t && cur._lastT) ? (p._t - cur._lastT) / 1000 <= S.gap : true;
+        if (d <= S.radius && gapOk) { cur.push(p); if (p._t) cur._lastT = p._t; return; }
+      }
+      cur = [p]; cur._lastT = p._t || 0; clusters.push(cur);
+    });
+    var n = S.posts.reduce(function (m, p) { return Math.max(m, p.n); }, 0);
+    clusters.forEach(function (cl) { S.posts.push(makePost(cl, ++n)); });
+    renumber(); persist(); renderAll();
+    $('sg-hint').textContent = clusters.length + ' new post(s) proposed from ' + pool.length + ' unassigned photo(s).';
+  }
+  function renumber() {   // order by route then station; keep confirmed numbers stable-ish by re-sequencing all
+    S.posts.sort(function (a, b) { return String(a.route).localeCompare(String(b.route)) || ((a.sta || 0) - (b.sta || 0)); });
+    S.posts.forEach(function (p, i) { p.n = i + 1; });
+  }
+
+  // ---- photo lookup ----------------------------------------------------------
+  var _byId = {};
+  function photoById(id) { return _byId[id]; }
+
+  // ---- list + detail --------------------------------------------------------
+  function renderList() {
+    var el = $('sg-list');
+    if (!S.posts.length) { el.innerHTML = '<div class="sg-empty">No posts yet. Set the radius/time-gap, then <b>Detect posts</b>.</div>'; return; }
+    var conf = S.posts.filter(function (p) { return p.confirmed; }).length;
+    $('sg-count').textContent = S.posts.length + ' POST(S) · ' + conf + ' CONFIRMED · ' + S.photos.length + ' PHOTOS';
+    el.innerHTML = S.posts.map(function (p) {
+      var sel = S.sel === p, loc = (p.route || (p.lot ? 'lot ' + p.lot : '—')) + (isFinite(p.sta) ? '  STA ' + fmtSta(p.sta) : '');
+      return '<div class="sg-row' + (sel ? ' sel' : '') + '" data-id="' + p.id + '">' +
+        '<span class="sg-badge' + (p.confirmed ? '' : ' unconf') + '">' + p.n + '</span>' +
+        '<span class="sg-meta"><span class="t">' + esc(p.label || ('Post ' + p.n)) + '</span><span class="s">' + esc(loc) + '</span></span>' +
+        '<span class="sg-ph">' + p.photoIds.length + '📷</span></div>';
+    }).join('');
+    Array.prototype.forEach.call(el.querySelectorAll('.sg-row'), function (r) {
+      r.addEventListener('click', function () { var p = S.posts.find(function (x) { return x.id === r.getAttribute('data-id'); }); selectPost(p); });
+    });
+  }
+  function selectPost(post) {
+    S.sel = post || null;
+    if (S.sel && S.map && isFinite(S.sel.lat)) S.map.panTo([S.sel.lat, S.sel.lng]);
+    renderAll(); renderDetail();
+  }
+  function renderDetail() {
+    var strip = $('sg-strip'), lbl = $('sg-label');
+    $('sg-confirm').disabled = $('sg-delete').disabled = lbl.disabled = !S.sel;
+    if (!S.sel) { strip.innerHTML = '<div class="sg-dempty">No post selected. Select a post, then click photo dots on the map to add/remove them.</div>'; $('sg-dnote').textContent = 'Select a post to see its sign photos.'; lbl.value = ''; return; }
+    lbl.value = S.sel.label || '';
+    $('sg-confirm').textContent = S.sel.confirmed ? '✓ Confirmed' : '✓ Confirm';
+    $('sg-dnote').textContent = (S.sel.route || S.sel.lot || '') + (isFinite(S.sel.sta) ? '  STA ' + fmtSta(S.sel.sta) : '') + '  ·  click map dots to assign';
+    var ph = S.sel.photoIds.map(photoById).filter(Boolean);
+    if (!ph.length) { strip.innerHTML = '<div class="sg-dempty">No photos on this post.</div>'; return; }
+    strip.innerHTML = ph.map(function (p, i) {
+      var src = p.dataUrl || '';
+      return '<div class="sg-thumb' + (i === 0 ? ' cover' : '') + '" data-id="' + p.id + '">' +
+        (src ? '<img src="' + src + '" alt="">' : '<div class="sg-dempty" style="width:120px;height:120px">no image</div>') +
+        '<button class="x" title="Remove from post">×</button>' +
+        '<span class="cap">' + esc(p._name || p.description || p.id) + '</span></div>';
+    }).join('');
+    Array.prototype.forEach.call(strip.querySelectorAll('.sg-thumb .x'), function (x) {
+      x.addEventListener('click', function (e) { e.stopPropagation(); var id = x.parentNode.getAttribute('data-id');
+        S.sel.photoIds = S.sel.photoIds.filter(function (q) { return q !== id; }); recalcPost(S.sel); persist(); renderAll(); renderDetail(); });
+    });
+  }
+  function renderAll() { renderList(); renderMap(); }
+
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+
+  // ---- park loading ---------------------------------------------------------
+  function refreshParkSel(def) {
+    var sel = $('sg-park-sel'); if (!sel) return;
+    var parks = {}; S.allPhotos.forEach(function (p) { if (p.rip_park) parks[p.rip_park] = (parks[p.rip_park] || 0) + 1; });
+    var names = Object.keys(parks).sort();
+    sel.innerHTML = names.length ? names.map(function (k) { return '<option value="' + k + '">' + esc(k) + ' (' + parks[k] + ')</option>'; }).join('')
+      : '<option value="">(no geolocated photos)</option>';
+    if (def && parks[def]) sel.value = def;
+    sel.onchange = function () { selectPark(sel.value); };
+  }
+  function selectPark(park) {
+    S.park = park; S.sel = null; S._fitted = false;
+    S.photos = S.allPhotos.filter(function (p) { return p.rip_park === park; });
+    _byId = {}; S.photos.forEach(function (p) { _byId[p.id] = p; });
+    loadPosts(park).then(function (posts) { S.posts = posts || []; renderAll(); renderDetail(); });
+  }
+
+  // ---- report ---------------------------------------------------------------
+  function report() {
+    if (!S.posts.length) { alert('No posts yet — Detect posts first.'); return; }
+    var rows = S.posts.slice().sort(function (a, b) { return a.n - b.n; }).map(function (p) {
+      var ph = p.photoIds.map(photoById).filter(Boolean);
+      var imgs = ph.map(function (q) { return q.dataUrl ? '<img src="' + q.dataUrl + '">' : ''; }).join('');
+      var loc = (p.route ? ('Route ' + esc(p.route) + (p.route_name ? ' — ' + esc(p.route_name) : '')) : (p.lot ? 'Lot ' + esc(p.lot) : '—')) +
+        (isFinite(p.sta) ? '  ·  STA ' + fmtSta(p.sta) : '') + '  ·  ' + p.lat.toFixed(6) + ', ' + p.lng.toFixed(6);
+      return '<div class="post"><div class="h"><span class="n">' + p.n + '</span><div><div class="lb">' + esc(p.label || ('Post ' + p.n)) +
+        '</div><div class="lo">' + loc + '  ·  ' + ph.length + ' photo(s)' + (p.confirmed ? '' : '  (UNCONFIRMED)') + '</div></div></div><div class="imgs">' + imgs + '</div></div>';
+    }).join('');
+    var html = '<!doctype html><meta charset="utf-8"><title>' + esc(S.park) + ' — Sign Inventory</title><style>' +
+      'body{font:12px "Segoe UI",Arial,sans-serif;color:#1A1D22;margin:24px}h1{font-size:18px;margin:0 0 4px}.sub{color:#666;margin:0 0 16px}' +
+      '.post{break-inside:avoid;border:1px solid #ccc;border-radius:8px;padding:10px;margin:0 0 12px}.h{display:flex;gap:10px;align-items:center;margin-bottom:8px}' +
+      '.n{width:26px;height:26px;border-radius:50%;background:#B8860B;color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;flex:0 0 auto}' +
+      '.lb{font-weight:700;font-size:13px}.lo{color:#555;font-size:11px}.imgs{display:flex;flex-wrap:wrap;gap:6px}.imgs img{height:150px;border-radius:4px;border:1px solid #ddd}' +
+      '@media print{.post{page-break-inside:avoid}}</style>' +
+      '<h1>' + esc(S.park) + ' — Sign Post Inventory</h1><p class="sub">' + S.posts.length + ' posts · ' +
+      S.posts.filter(function (p) { return p.confirmed; }).length + ' confirmed · generated ' + new Date().toLocaleString() + '</p>' + rows +
+      '<script>onload=function(){setTimeout(print,400)}<\/script>';
+    var w = window.open('', '_blank'); if (w) { w.document.write(html); w.document.close(); }
+  }
+
+  // ---- init -----------------------------------------------------------------
+  function init() {
+    initMap();
+    var rr = $('sg-radius'), gg = $('sg-gap');
+    rr.addEventListener('input', function () { S.radius = +rr.value; $('sg-radius-v').textContent = rr.value + ' m'; });
+    gg.addEventListener('input', function () { S.gap = +gg.value; $('sg-gap-v').textContent = gg.value + ' s'; });
+    $('sg-detect').addEventListener('click', detect);
+    $('sg-clear').addEventListener('click', function () { S.posts = S.posts.filter(function (p) { return p.confirmed; }); renumber(); persist(); S.sel = null; renderAll(); renderDetail(); });
+    $('sg-confirm').addEventListener('click', function () { if (S.sel) { S.sel.confirmed = !S.sel.confirmed; persist(); renderAll(); renderDetail(); } });
+    $('sg-delete').addEventListener('click', function () { if (S.sel) { S.posts = S.posts.filter(function (p) { return p !== S.sel; }); S.sel = null; renumber(); persist(); renderAll(); renderDetail(); } });
+    $('sg-label').addEventListener('input', function () { if (S.sel) { S.sel.label = this.value; } });
+    $('sg-label').addEventListener('blur', function () { persist(); renderList(); });
+    $('sg-newpost').addEventListener('click', function () { var c = S.map.getCenter(), n = S.posts.reduce(function (m, p) { return Math.max(m, p.n); }, 0) + 1;
+      var post = { id: 'sp' + Date.now(), n: n, photoIds: [], confirmed: false, label: '', lat: c.lat, lng: c.lng, route: '', lot: '', sta: null };
+      S.posts.push(post); persist(); selectPost(post); });
+    $('sg-report').addEventListener('click', report);
+    initHSplit();
+    // load everything
+    Promise.all([readAll(PHOTO_DB, PHOTO_STORE), readBundle()]).then(function (r) {
+      S.allPhotos = r[0] || [];
+      var bundle = r[1], defPark = bundle ? (bundle.park || '') : '';
+      refreshParkSel(defPark);
+      var sel = $('sg-park-sel');
+      if (sel && sel.value) selectPark(sel.value);
+      else $('sg-count').textContent = 'No geolocated field photos found.';
+    });
+  }
+  function initHSplit() {
+    var sp = $('sg-hsplit'), det = $('sg-detail'); if (!sp) return;
+    sp.addEventListener('mousedown', function (e) {
+      e.preventDefault(); var sy = e.clientY, h0 = det.offsetHeight;
+      function mv(ev) { det.style.flex = '0 0 ' + Math.max(90, Math.min(520, h0 + (sy - ev.clientY))) + 'px'; if (S.map) S.map.invalidateSize(); }
+      function up() { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); }
+      document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+    });
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+})();
