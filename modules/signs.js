@@ -286,9 +286,17 @@
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
 
   // ---- park loading ---------------------------------------------------------
+  // Park key for a photo: explicit rip_park, else the route's alpha prefix (CARL-0400AZ -> CARL),
+  // else the active bundle's park, else a catch-all so untagged field photos still cluster.
+  function parkOf(p) {
+    if (p.rip_park) return p.rip_park;
+    if (p.rip_route && /^[A-Za-z]{3,4}-/.test(String(p.rip_route))) return String(p.rip_route).split('-')[0].toUpperCase();
+    if (S.bundle && S.bundle.park) return S.bundle.park;
+    return '(untagged)';
+  }
   function refreshParkSel(def) {
     var sel = $('sg-park-sel'); if (!sel) return;
-    var parks = {}; S.allPhotos.forEach(function (p) { if (p.rip_park) parks[p.rip_park] = (parks[p.rip_park] || 0) + 1; });
+    var parks = {}; S.allPhotos.forEach(function (p) { if (!isFinite(p.lat) || !isFinite(p.lng)) return; var k = parkOf(p); parks[k] = (parks[k] || 0) + 1; });
     var names = Object.keys(parks).sort();
     sel.innerHTML = names.length ? names.map(function (k) { return '<option value="' + k + '">' + esc(k) + ' (' + parks[k] + ')</option>'; }).join('')
       : '<option value="">(no geolocated photos)</option>';
@@ -298,7 +306,7 @@
   function selectPark(park) {
     S.park = park; S.sel = null; S._fitted = false;
     S.sections = (S.bundle && S.bundle.park === park) ? (S.bundle.sections || []) : [];
-    S.photos = S.allPhotos.filter(function (p) { return p.rip_park === park; });
+    S.photos = S.allPhotos.filter(function (p) { return isFinite(p.lat) && isFinite(p.lng) && parkOf(p) === park; });
     _byId = {}; S.photos.forEach(function (p) { _byId[p.id] = p; });
     loadPosts(park).then(function (posts) { S.posts = posts || []; S.posts.forEach(function (p) { ensureSigns(p); syncPhotoIds(p); }); renderAll(); renderDetail(); });
   }
@@ -519,9 +527,9 @@
         obj[key] = (el.type === 'number') ? (el.value === '' ? null : +el.value) : el.value;
       });
     });
-    $('sg-editor').hidden = false;
+    $('sg-editor').style.display = 'flex';
   }
-  function closeEditor() { $('sg-editor').hidden = true; persist(); renderAll(); renderDetail(); }
+  function closeEditor() { $('sg-editor').style.display = 'none'; persist(); renderAll(); renderDetail(); }
 
   // ---- init -----------------------------------------------------------------
   function init() {
@@ -556,7 +564,12 @@
       refreshParkSel(defPark);
       var sel = $('sg-park-sel');
       if (sel && sel.value) selectPark(sel.value);
-      else $('sg-count').textContent = 'No geolocated field photos found.';
+      else {
+        var n = S.allPhotos.length, geo = S.allPhotos.filter(function (p) { return isFinite(p.lat) && isFinite(p.lng); }).length;
+        $('sg-count').textContent = geo ? (geo + ' GPS photo(s) in this browser — select a park above') :
+          n ? (n + ' photo(s) here, none with GPS — open the main app, load a park + its field photos, then reload') :
+          'No field photos in this browser. Open the main app, load a park and its field photos, then return to Signs.';
+      }
     });
   }
   function initHSplit() {
