@@ -117,6 +117,8 @@
         <span style="width:1px;height:18px;background:var(--rule)"></span>
         <button id="sg-csv" title="Download the sign inventory as CSV">⬇ CSV</button>
         <button id="sg-kmz" title="Download posts + sign photos as KMZ (Google Earth)">⬇ KMZ</button>
+        <button id="sg-importsigns" title="Import a reviewed sign list (CSV with filename + class) to filter the map to sign photos">⬆ Import signs</button>
+        <input type="file" id="sg-importsigns-file" accept=".csv,text/csv" style="display:none">
         <span style="flex:1 1 auto"></span>
         <span id="sg-hint" style="color:#9BA0A8;font-size:11px"></span>
       </div>
@@ -165,6 +167,6 @@
   </style>
   <script src="lib/leaflet.js"></script>
   <script src="lib/jszip.min.js"></script>
-  <script src="modules/signs.js?v=12"></script>
+  <script src="modules/signs.js?v=13"></script>
 </body>
 </html>

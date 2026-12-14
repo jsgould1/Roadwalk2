@@ -17,7 +17,7 @@
   // Photo type tags (group_type) from the main app; only the selected type is clustered into posts.
   var PHOTO_TYPES = { sign: 'Signs', mile_marker: 'Mile Markers', culvert: 'Drainage', pavement: 'Pavement', gate: 'Gates', swale: 'Swales', guardrail: 'Guardrails', wall: 'Ret. Walls', parking: 'Parking', curb: 'Curbs', curb_gutter: 'Curb & Gutter', sidewalk: 'Sidewalks', edge_drop: 'Edge Drops', bridge: 'Bridges', other: 'Other' };
   function typeLabel(t) { return PHOTO_TYPES[t] || (t ? t : '(untagged)'); }
-  function inType(p) { if (S.photoType === '*') return true; if (S.photoType === 'untagged') return !p.group_type; return (p.group_type || '') === S.photoType; }
+  function inType(p) { if (S.photoType === 'signlist') return !!p._signImport; if (S.photoType === '*') return true; if (S.photoType === 'untagged') return !p.group_type; return (p.group_type || '') === S.photoType; }
   function typedPool() { return S.photoType === '*' ? S.pool : S.pool.filter(inType); }
 
   // ---- IndexedDB helpers ----------------------------------------------------
@@ -437,9 +437,12 @@
   function refreshTypeSel() {
     var sel = $('sg-phototype'); if (!sel) return;
     var counts = {}; S.pool.forEach(function (p) { var t = p.group_type || 'untagged'; counts[t] = (counts[t] || 0) + 1; });
+    var imp = S.pool.filter(function (p) { return p._signImport; }).length;
     if (!sel._init) { S.photoType = counts.sign ? 'sign' : '*'; sel._init = 1; }
     var order = ['sign', 'mile_marker', 'gate', 'culvert', 'guardrail', 'wall', 'edge_drop', 'curb', 'curb_gutter', 'sidewalk', 'swale', 'parking', 'pavement', 'bridge', 'other', 'untagged'];
-    var opts = ['<option value="*">All types (' + S.pool.length + ')</option>'];
+    var opts = [];
+    if (imp) opts.push('<option value="signlist">Imported signs (' + imp + ')</option>');
+    opts.push('<option value="*">All types (' + S.pool.length + ')</option>');
     order.filter(function (t) { return counts[t]; }).forEach(function (t) {
       opts.push('<option value="' + t + '">' + esc(typeLabel(t === 'untagged' ? '' : t)) + ' (' + counts[t] + ')</option>');
     });
@@ -615,6 +618,53 @@
   }
   function exportKMZ() { if (!visiblePosts().length) { alert('No posts in ' + scopeName() + ' — Detect posts first.'); return; } buildKMZ().then(function (b) { if (b) download(scopeFile() + '_signs.kmz', b); }); }
 
+  // ---- import a reviewed sign list (CSV: filename + class/is_sign [+ sign_group]) --------
+  function parseCSV(text) {
+    var rows = [], row = [], cur = '', q = false, i, c;
+    text = String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    for (i = 0; i < text.length; i++) {
+      c = text[i];
+      if (q) { if (c === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; }
+      else if (c === '"') q = true;
+      else if (c === ',') { row.push(cur); cur = ''; }
+      else if (c === '\n') { row.push(cur); rows.push(row); row = []; cur = ''; }
+      else cur += c;
+    }
+    if (cur.length || row.length) { row.push(cur); rows.push(row); }
+    return rows;
+  }
+  function baseName(s) { return String(s == null ? '' : s).split(/[\\/]/).pop().toLowerCase().trim(); }
+  function importSignList(file) {
+    var rd = new FileReader();
+    rd.onload = function () {
+      var rows = parseCSV(rd.result).filter(function (r) { return r.length && r.join('').trim(); });
+      if (rows.length < 2) { alert('Empty CSV.'); return; }
+      var hdr = rows[0].map(function (h) { return String(h).trim().toLowerCase(); });
+      var fi = hdr.indexOf('filename'); if (fi < 0) fi = hdr.indexOf('name'); if (fi < 0) fi = hdr.indexOf('photo');
+      var ci = hdr.indexOf('class'), si = hdr.indexOf('is_sign'); if (si < 0) si = hdr.indexOf('sign');
+      var gi = hdr.indexOf('sign_group'); if (gi < 0) gi = hdr.indexOf('group');
+      if (fi < 0) { alert('CSV needs a "filename" column.'); return; }
+      var want = {}, groups = {};
+      rows.slice(1).forEach(function (r) {
+        var fn = baseName(r[fi]); if (!fn) return;
+        var isSign;
+        if (ci >= 0) { var cl = String(r[ci] || '').trim().toLowerCase(); isSign = (cl === 'sign' || cl === 'mile_marker' || cl === 'gate'); }
+        else if (si >= 0) { var v = String(r[si] || '').trim().toLowerCase(); isSign = (v === 'y' || v === 'yes' || v === '1' || v === 'true' || v === 'sign'); }
+        else isSign = true;
+        if (isSign) { want[fn] = 1; if (gi >= 0 && r[gi]) groups[fn] = String(r[gi]).trim(); }
+      });
+      var n = 0;
+      S.allPhotos.forEach(function (p) {
+        var key = baseName(p._name || p.id);
+        if (want[key]) { p._signImport = true; p._signGroup = groups[key] || null; n++; } else { p._signImport = false; }
+      });
+      S.photoType = 'signlist';
+      refreshTypeSel(); refreshParkSel(S.scope); selectScope(S.scope);
+      $('sg-hint').textContent = 'Imported sign list — matched ' + n + ' of ' + (rows.length - 1) + ' row(s) to loaded photos. Showing sign photos only; now Detect posts.';
+    };
+    rd.readAsText(file);
+  }
+
   // ---- merge (multi-select via Ctrl/Cmd-click) ------------------------------
   function mergeSelected() {
     var ids = Object.keys(S.multi).filter(function (id) { return S.multi[id]; });
@@ -722,6 +772,8 @@
     $('sg-report').addEventListener('change', function () { var v = this.value; this.value = ''; if (v === 'basic') report(); else if (v === 'advanced') reportAdvanced(); });
     $('sg-csv').addEventListener('click', exportCSV);
     $('sg-kmz').addEventListener('click', exportKMZ);
+    $('sg-importsigns').addEventListener('click', function () { $('sg-importsigns-file').click(); });
+    $('sg-importsigns-file').addEventListener('change', function () { if (this.files && this.files[0]) importSignList(this.files[0]); this.value = ''; });
     $('sg-merge').addEventListener('click', mergeSelected);
     $('sg-group').addEventListener('click', groupSigns);
     $('sg-ungroup').addEventListener('click', ungroupSigns);
