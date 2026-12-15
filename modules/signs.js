@@ -763,11 +763,12 @@
     var html = vis.map(function (p) {
       var on = !!R.checked[p.id], leg = R.legend[p.id] || '';
       var tclock = fmtClock(p.ts);
+      var brg = isFinite(p.bearing) ? ' · ' + Math.round(p.bearing) + '°' : '';
       return '<div class="sr-cell ' + (on ? 'on' : 'off') + '" data-id="' + esc(p.id) + '">' +
         '<span class="sr-badge">✓</span>' + (R.ai[p.id] ? '<span class="sr-ai">AI</span>' : '') +
         '<img data-src="' + p.dataUrl + '" alt="">' +
         '<div class="sr-meta"><div class="sr-fn">' + esc(baseName(p._name || p.id)) + '</div>' +
-        '<div>' + esc(tclock) + '</div>' + (leg ? '<div class="sr-leg">' + esc(leg) + '</div>' : '') + '</div></div>';
+        '<div>' + esc(tclock) + esc(brg) + '</div>' + (leg ? '<div class="sr-leg">' + esc(leg) + '</div>' : '') + '</div></div>';
     }).join('');
     grid.innerHTML = html;
     // lazy-load thumbnails so a 2000+ photo park stays responsive
@@ -830,13 +831,14 @@
   }
   function srDownload() {
     var R = S.review;
-    var cols = ['filename', 'park', 'ts', 'lat', 'lng', 'is_sign', 'sign_group', 'legend', 'source'];
+    var cols = ['filename', 'park', 'ts', 'lat', 'lng', 'bearing', 'is_sign', 'sign_group', 'legend', 'source'];
     var lines = [cols.join(',')];
     R.photos.forEach(function (p) {
       var on = !!R.checked[p.id], ai = !!R.ai[p.id];
       var src = on ? (ai ? 'ai' : 'manual') : (ai ? 'removed' : '');
       lines.push([csvCell(baseName(p._name || p.id)), csvCell(R.park), csvCell(p.ts || ''),
         csvCell(isFinite(p.lat) ? p.lat : ''), csvCell(isFinite(p.lng) ? p.lng : ''),
+        csvCell(isFinite(p.bearing) ? Math.round(p.bearing) : ''),
         on ? '1' : '0', csvCell(on ? (R.group[p.id] || '') : ''), csvCell(on ? (R.legend[p.id] || '') : ''), src].join(','));
     });
     download(R.park + '_signs_review_manual.csv', new Blob([lines.join('\r\n')], { type: 'text/csv' }));
