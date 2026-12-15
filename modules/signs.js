@@ -414,7 +414,7 @@
     $('sg-count').textContent = vp.length + ' POST(S) · ' + conf + ' CONFIRMED · ' + S.photos.length + ' PHOTOS · ' + scopeLabel;
     if (!vp.length) {
       el.innerHTML = '<div class="sg-empty">' + (S.photos.length
-        ? S.photos.length + ' loaded photo(s) in <b>' + esc(scopeLabel) + '</b> — set radius/time-gap, then <b>Detect posts</b>.'
+        ? S.photos.length + ' loaded photo(s) in <b>' + esc(scopeLabel) + '</b> — <b>Review photos → signs</b> to confirm signs, then click a sign dot on the map to build a post.'
         : 'No loaded GPS photos in <b>' + esc(scopeLabel) + '</b>.') +
         '<br><span style="opacity:.65;font-size:11px">' + esc(storeSummary()) + '</span></div>';
       return;
@@ -538,7 +538,7 @@
   // ---- report ---------------------------------------------------------------
   function report() {
     var posts = visiblePosts();
-    if (!posts.length) { alert('No posts in ' + scopeName() + ' — Detect posts first.'); return; }
+    if (!posts.length) { alert('No posts in ' + scopeName() + ' — create posts first (Review signs, then click a sign dot).'); return; }
     var rows = posts.slice().sort(function (a, b) { return a.n - b.n; }).map(function (p) {
       var ph = p.photoIds.map(photoById).filter(Boolean);
       var imgs = ph.map(function (q) { return q.dataUrl ? '<img src="' + q.dataUrl + '">' : ''; }).join('');
@@ -563,7 +563,7 @@
   function reportAdvanced() {
     assignIds();
     var posts = visiblePosts().slice().sort(function (a, b) { return String(a.postId).localeCompare(String(b.postId)); });
-    if (!posts.length) { alert('No posts in ' + scopeName() + ' — Detect posts first.'); return; }
+    if (!posts.length) { alert('No posts in ' + scopeName() + ' — create posts first (Review signs, then click a sign dot).'); return; }
     var fmss = (S.bundle && S.bundle.name) ? '' : '';
     function kv(label, val) { return '<div class="kv"><span class="k">' + esc(label) + '</span><span class="v">' + (val === '' || val == null ? '&mdash;' : esc(val)) + '</span></div>'; }
     function cond(label, val) { return '<div class="kv"><span class="k">' + esc(label) + '</span><span class="v" style="color:' + condColor(val) + ';font-weight:700">' + (val ? esc(val) : '&mdash;') + '</span></div>'; }
@@ -634,7 +634,7 @@
     });
     return rows.join('\r\n');
   }
-  function exportCSV() { if (!visiblePosts().length) { alert('No posts in ' + scopeName() + ' — Detect posts first.'); return; } download(scopeFile() + '_sign_inventory.csv', new Blob([buildCSV()], { type: 'text/csv' })); }
+  function exportCSV() { if (!visiblePosts().length) { alert('No posts in ' + scopeName() + ' — create posts first (Review signs, then click a sign dot).'); return; } download(scopeFile() + '_sign_inventory.csv', new Blob([buildCSV()], { type: 'text/csv' })); }
   function buildKMZ() {
     assignIds();
     if (typeof JSZip === 'undefined') { alert('JSZip not loaded.'); return Promise.resolve(null); }
@@ -665,7 +665,7 @@
     zip.file('doc.kml', kml);
     return zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.google-earth.kmz' });
   }
-  function exportKMZ() { if (!visiblePosts().length) { alert('No posts in ' + scopeName() + ' — Detect posts first.'); return; } buildKMZ().then(function (b) { if (b) download(scopeFile() + '_signs.kmz', b); }); }
+  function exportKMZ() { if (!visiblePosts().length) { alert('No posts in ' + scopeName() + ' — create posts first (Review signs, then click a sign dot).'); return; } buildKMZ().then(function (b) { if (b) download(scopeFile() + '_signs.kmz', b); }); }
 
   // ---- import a reviewed sign list (CSV: filename + class/is_sign [+ sign_group]) --------
   function parseCSV(text) {
@@ -710,9 +710,150 @@
       });
       S.photoType = 'signlist';
       refreshTypeSel(); refreshParkSel(S.scope); selectScope(S.scope);
-      $('sg-hint').textContent = 'Imported sign list — matched ' + n + ' of ' + (rows.length - 1) + ' row(s) to loaded photos. Showing sign photos only; now Detect posts.';
+      $('sg-hint').textContent = 'Imported sign list — matched ' + n + ' of ' + (rows.length - 1) + ' row(s) to loaded photos. Showing sign photos only; click a sign dot to build a post.';
     };
     rd.readAsText(file);
+  }
+
+  // ---- sign review (fast per-photo confirm, seeded by the AI vision CSV) -----
+  // Walk every photo in a park in time order; AI-flagged signs come pre-checked.
+  // Click to toggle, shift-click to toggle a run, then download PARK_signs_review_manual.csv.
+  function openReview() {
+    if (S.scope === '*') { alert('Pick a single park first (use the chips), then Review.'); return; }
+    var photos = S.pool.filter(function (p) { return parkOf(p) === S.scope; })
+      .slice().sort(function (a, b) { return (parseTs(a.ts) - parseTs(b.ts)) || String(a.id).localeCompare(String(b.id)); });
+    if (!photos.length) { alert('No loaded photos for ' + S.scope + '. Load its photos in the main app (Photos Module) first.'); return; }
+    var R = { park: S.scope, photos: photos, checked: {}, ai: {}, legend: {}, group: {}, filter: 'all', lastIdx: null };
+    photos.forEach(function (p) {                       // seed from a prior Import signs (if any)
+      if (p._signImport) { R.checked[p.id] = 1; R.ai[p.id] = 1; if (p._signLegend) R.legend[p.id] = p._signLegend; if (p._signGroup) R.group[p.id] = p._signGroup; }
+    });
+    S.review = R;
+    $('sr-title').textContent = 'Sign review — ' + R.park;
+    $('sg-review-modal').style.display = 'flex';
+    srSetFilter('all');
+  }
+  function closeReview() { if (S.review && S.review._io) { S.review._io.disconnect(); } $('sg-review-modal').style.display = 'none'; S.review = null; }
+  function srVisible() {                                 // photos passing the current filter
+    var R = S.review, f = R.filter;
+    return R.photos.filter(function (p) {
+      var on = !!R.checked[p.id], ai = !!R.ai[p.id];
+      if (f === 'sign') return on;
+      if (f === 'non') return !on;
+      if (f === 'ai') return ai;
+      if (f === 'changed') return on !== ai;             // added (on,!ai) or removed (ai,!on)
+      return true;
+    });
+  }
+  function srSetFilter(f) {
+    S.review.filter = f;
+    Array.prototype.forEach.call($('sr-filters').querySelectorAll('button'), function (b) { b.classList.toggle('on', b.getAttribute('data-f') === f); });
+    srRender();
+  }
+  function srRender() {
+    var R = S.review, grid = $('sr-grid');
+    if (R._io) { R._io.disconnect(); }
+    var total = R.photos.length, signs = 0, ai = 0, added = 0, removed = 0;
+    R.photos.forEach(function (p) {
+      var on = !!R.checked[p.id], a = !!R.ai[p.id];
+      if (on) signs++; if (a) ai++; if (on && !a) added++; if (!on && a) removed++;
+    });
+    $('sr-count').innerHTML = signs + ' of ' + total + ' marked sign &nbsp;·&nbsp; AI caught ' + ai + ' &nbsp;·&nbsp; you added ' + added + ', removed ' + removed;
+    var vis = srVisible();
+    if (!vis.length) { grid.innerHTML = '<div class="sr-empty">No photos match this filter.</div>'; return; }
+    var html = vis.map(function (p) {
+      var on = !!R.checked[p.id], leg = R.legend[p.id] || '';
+      var tclock = fmtClock(p.ts);
+      return '<div class="sr-cell ' + (on ? 'on' : 'off') + '" data-id="' + esc(p.id) + '">' +
+        '<span class="sr-badge">✓</span>' + (R.ai[p.id] ? '<span class="sr-ai">AI</span>' : '') +
+        '<img data-src="' + p.dataUrl + '" alt="">' +
+        '<div class="sr-meta"><div class="sr-fn">' + esc(baseName(p._name || p.id)) + '</div>' +
+        '<div>' + esc(tclock) + '</div>' + (leg ? '<div class="sr-leg">' + esc(leg) + '</div>' : '') + '</div></div>';
+    }).join('');
+    grid.innerHTML = html;
+    // lazy-load thumbnails so a 2000+ photo park stays responsive
+    var io = new IntersectionObserver(function (ents) {
+      ents.forEach(function (e) { if (e.isIntersecting) { var im = e.target.querySelector('img'); if (im && im.dataset.src) { im.src = im.dataset.src; im.removeAttribute('data-src'); } io.unobserve(e.target); } });
+    }, { root: grid, rootMargin: '300px' });
+    R._io = io;
+    Array.prototype.forEach.call(grid.querySelectorAll('.sr-cell'), function (cell) {
+      io.observe(cell);
+      cell.addEventListener('click', function (ev) { srClick(cell.getAttribute('data-id'), ev.shiftKey); });
+    });
+  }
+  function srClick(id, shift) {
+    var R = S.review, idx = R.photos.findIndex(function (p) { return p.id === id; });
+    if (idx < 0) return;
+    var target = R.checked[id] ? 0 : 1;                  // new state of the clicked cell
+    if (shift && R.lastIdx != null) {                    // apply target across the run between last and this
+      var a = Math.min(R.lastIdx, idx), b = Math.max(R.lastIdx, idx);
+      for (var i = a; i <= b; i++) { var pid = R.photos[i].id; if (target) R.checked[pid] = 1; else delete R.checked[pid]; }
+    } else {
+      if (target) R.checked[id] = 1; else delete R.checked[id];
+    }
+    R.lastIdx = idx;
+    srRender();
+  }
+  function srSetVisible(state) {
+    var R = S.review;
+    srVisible().forEach(function (p) { if (state) R.checked[p.id] = 1; else delete R.checked[p.id]; });
+    srRender();
+  }
+  function srLoadCSV(file) {
+    var rd = new FileReader();
+    rd.onload = function () {
+      var rows = parseCSV(rd.result).filter(function (r) { return r.length && r.join('').trim(); });
+      if (rows.length < 2) { alert('Empty CSV.'); return; }
+      var hdr = rows[0].map(function (h) { return String(h).trim().toLowerCase(); });
+      var fi = hdr.indexOf('filename'); if (fi < 0) fi = hdr.indexOf('name'); if (fi < 0) fi = hdr.indexOf('photo');
+      var ci = hdr.indexOf('class'), si = hdr.indexOf('is_sign'); if (si < 0) si = hdr.indexOf('sign');
+      var gi = hdr.indexOf('sign_group'); if (gi < 0) gi = hdr.indexOf('group');
+      var li = hdr.indexOf('legend');
+      if (fi < 0) { alert('CSV needs a "filename" column.'); return; }
+      var want = {}, groups = {}, legends = {};
+      rows.slice(1).forEach(function (r) {
+        var fn = baseName(r[fi]); if (!fn) return;
+        var isSign;
+        if (ci >= 0) { var cl = String(r[ci] || '').trim().toLowerCase(); isSign = (cl === 'sign' || cl === 'mile_marker' || cl === 'gate'); }
+        else if (si >= 0) { var v = String(r[si] || '').trim().toLowerCase(); isSign = (v === 'y' || v === 'yes' || v === '1' || v === 'true' || v === 'sign'); }
+        else isSign = true;
+        if (isSign) { want[fn] = 1; if (gi >= 0 && r[gi]) groups[fn] = String(r[gi]).trim(); if (li >= 0 && r[li]) legends[fn] = String(r[li]).trim(); }
+      });
+      var R = S.review, n = 0;
+      R.photos.forEach(function (p) {
+        var k = baseName(p._name || p.id);
+        if (want[k]) { R.checked[p.id] = 1; R.ai[p.id] = 1; if (groups[k]) R.group[p.id] = groups[k]; if (legends[k]) R.legend[p.id] = legends[k]; n++; }
+      });
+      srRender();
+      $('sr-hint').innerHTML = 'Seeded ' + n + ' sign(s) from the review CSV. Click to correct; green = sign. Shift-click toggles a run.';
+    };
+    rd.readAsText(file);
+  }
+  function srDownload() {
+    var R = S.review;
+    var cols = ['filename', 'park', 'ts', 'lat', 'lng', 'is_sign', 'sign_group', 'legend', 'source'];
+    var lines = [cols.join(',')];
+    R.photos.forEach(function (p) {
+      var on = !!R.checked[p.id], ai = !!R.ai[p.id];
+      var src = on ? (ai ? 'ai' : 'manual') : (ai ? 'removed' : '');
+      lines.push([csvCell(baseName(p._name || p.id)), csvCell(R.park), csvCell(p.ts || ''),
+        csvCell(isFinite(p.lat) ? p.lat : ''), csvCell(isFinite(p.lng) ? p.lng : ''),
+        on ? '1' : '0', csvCell(on ? (R.group[p.id] || '') : ''), csvCell(on ? (R.legend[p.id] || '') : ''), src].join(','));
+    });
+    download(R.park + '_signs_review_manual.csv', new Blob([lines.join('\r\n')], { type: 'text/csv' }));
+    $('sr-hint').textContent = 'Downloaded ' + R.park + '_signs_review_manual.csv (' + R.photos.filter(function (p) { return R.checked[p.id]; }).length + ' signs).';
+  }
+  function srApply() {
+    var R = S.review, n = 0;
+    R.photos.forEach(function (p) {
+      p._signImport = !!R.checked[p.id];
+      p._signGroup = R.checked[p.id] ? (R.group[p.id] || null) : null;
+      p._signLegend = R.checked[p.id] ? (R.legend[p.id] || '') : '';
+      if (p._signImport) n++;
+    });
+    S.photoType = 'signlist';
+    closeReview();
+    refreshTypeSel(); refreshParkSel(R.park); selectScope(R.park);
+    $('sg-hint').textContent = 'Applied ' + n + ' confirmed sign(s) in ' + R.park + '. Click a sign dot to build a post.';
   }
 
   // ---- merge (multi-select via Ctrl/Cmd-click) ------------------------------
@@ -807,10 +948,7 @@
   // ---- init -----------------------------------------------------------------
   function init() {
     initMap();
-    var rr = $('sg-radius'), gg = $('sg-gap');
-    rr.addEventListener('input', function () { S.radius = +rr.value; $('sg-radius-v').textContent = rr.value + ' m'; });
-    gg.addEventListener('input', function () { S.gap = +gg.value; $('sg-gap-v').textContent = gg.value + ' s'; });
-    $('sg-detect').addEventListener('click', detect);
+    $('sg-review').addEventListener('click', openReview);
     $('sg-clear').addEventListener('click', function () { S.posts = S.posts.filter(function (p) { return p.confirmed || (S.scope !== '*' && postPark(p) !== S.scope); }); renumber(); persist(); S.sel = null; renderAll(); renderDetail(); });
     $('sg-clearall').addEventListener('click', function () {
       var inScope = S.posts.filter(function (p) { return S.scope === '*' || postPark(p) === S.scope; });
@@ -833,6 +971,16 @@
     $('sg-kmz').addEventListener('click', exportKMZ);
     $('sg-importsigns').addEventListener('click', function () { $('sg-importsigns-file').click(); });
     $('sg-importsigns-file').addEventListener('change', function () { if (this.files && this.files[0]) importSignList(this.files[0]); this.value = ''; });
+    // sign-review modal
+    $('sr-close').addEventListener('click', closeReview);
+    $('sr-download').addEventListener('click', srDownload);
+    $('sr-apply').addEventListener('click', srApply);
+    $('sr-checkvis').addEventListener('click', function () { srSetVisible(true); });
+    $('sr-uncheckvis').addEventListener('click', function () { srSetVisible(false); });
+    $('sr-loadcsv').addEventListener('click', function () { $('sr-csv-file').click(); });
+    $('sr-csv-file').addEventListener('change', function () { if (this.files && this.files[0]) srLoadCSV(this.files[0]); this.value = ''; });
+    Array.prototype.forEach.call($('sr-filters').querySelectorAll('button'), function (b) { b.addEventListener('click', function () { srSetFilter(b.getAttribute('data-f')); }); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && S.review) closeReview(); });
     $('sg-merge').addEventListener('click', mergeSelected);
     $('sg-group').addEventListener('click', groupSigns);
     $('sg-ungroup').addEventListener('click', ungroupSigns);

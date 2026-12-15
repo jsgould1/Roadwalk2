@@ -91,17 +91,15 @@
   <div class="wrap">
     <aside class="nav">
       <div class="sg-controls">
-        <h4>DETECT SIGN POSTS</h4>
+        <h4>SIGN POSTS</h4>
         <label>Photo type <select id="sg-phototype" title="Only photos tagged with this type (in the main app) are clustered"></select></label>
-        <label>Group radius <span><input type="range" id="sg-radius" min="2" max="40" step="1" value="12"><span class="val" id="sg-radius-v">12 m</span></span></label>
-        <label>Time gap <span><input type="range" id="sg-gap" min="5" max="300" step="5" value="45"><span class="val" id="sg-gap-v">45 s</span></span></label>
-        <button id="sg-detect">🔍 Detect posts from photos</button>
+        <button id="sg-review">✓ Review photos → signs</button>
         <button id="sg-clear" class="ghost">Clear unconfirmed</button>
         <button id="sg-clearall" class="ghost">Clear all posts</button>
       </div>
       <div class="sg-group" id="sg-count">No park loaded.</div>
       <div id="sg-parkchips" class="sg-parkchips"></div>
-      <div id="sg-list"><div class="sg-empty">Pick a park, then <b>Detect posts</b>. Field photos are clustered by location &amp; time into candidate sign posts for you to confirm.</div></div>
+      <div id="sg-list"><div class="sg-empty">Pick a park, then <b>Review photos → signs</b> to confirm which photos are signs, or <b>Import signs</b> from a review CSV. Then create posts from the map.</div></div>
     </aside>
 
     <section class="main">
@@ -155,6 +153,31 @@
       <div id="sg-ed-body" style="overflow:auto;padding:14px 16px"></div>
     </div>
   </div>
+
+  <!-- sign-review (confirm which photos are signs) modal -->
+  <div id="sg-review-modal" style="position:fixed;inset:0;z-index:10001;background:#0f1726;display:none;flex-direction:column">
+    <div class="sr-head">
+      <b id="sr-title">Sign review</b>
+      <span id="sr-count" class="sr-count"></span>
+      <span style="flex:1 1 auto"></span>
+      <div class="sr-filters" id="sr-filters">
+        <button data-f="all" class="on">All</button>
+        <button data-f="sign">Signs</button>
+        <button data-f="non">Non-signs</button>
+        <button data-f="ai">AI-flagged</button>
+        <button data-f="changed">Changed</button>
+      </div>
+      <button id="sr-loadcsv" class="sr-btn ghost" title="Seed check-marks from a PARK_sign_review.csv (the AI vision output)">⬆ Load review CSV…</button>
+      <input type="file" id="sr-csv-file" accept=".csv,text/csv" style="display:none">
+      <button id="sr-checkvis" class="sr-btn ghost" title="Mark every photo currently shown as a sign">✓ Check shown</button>
+      <button id="sr-uncheckvis" class="sr-btn ghost" title="Un-mark every photo currently shown">✗ Uncheck shown</button>
+      <button id="sr-download" class="sr-btn" title="Download PARK_signs_review_manual.csv">⬇ Manual CSV</button>
+      <button id="sr-apply" class="sr-btn" title="Apply these sign marks to the app and go to post creation">Apply → posts</button>
+      <button id="sr-close" class="sr-btn ghost">✕ Close</button>
+    </div>
+    <div class="sr-hint" id="sr-hint">Click a photo to toggle <b>sign / not</b>. Shift-click to toggle a whole run at once. Green border = sign.</div>
+    <div class="sr-grid" id="sr-grid"></div>
+  </div>
   <style>
     #sg-ed-body .sg-ed-sec{margin:0 0 16px}
     #sg-ed-body .sg-ed-sec h4{margin:0 0 8px;font:700 11px 'IBM Plex Mono',monospace;letter-spacing:.05em;color:#B8860B;border-bottom:1px solid #eee;padding-bottom:4px}
@@ -181,9 +204,33 @@
     .sg-nearpop .np-bar{display:flex;align-items:center;justify-content:space-between;margin-top:7px;gap:8px}
     .sg-nearpop .np-cnt{font-size:11px;color:#5b6673}
     .sg-nearpop .np-bar button{font:600 11px 'IBM Plex Sans';background:#16315E;color:#fff;border:0;border-radius:6px;padding:6px 10px;cursor:pointer}
+    /* sign-review modal */
+    #sg-review-modal{font-family:'IBM Plex Sans',system-ui,sans-serif}
+    #sg-review-modal .sr-head{display:flex;align-items:center;gap:8px;padding:9px 14px;background:#16315E;color:#fff;flex-wrap:wrap}
+    #sg-review-modal .sr-head b{font:700 14px 'IBM Plex Mono',monospace}
+    #sg-review-modal .sr-count{font-size:11.5px;color:#cdd6e6}
+    #sg-review-modal .sr-filters{display:flex;gap:3px}
+    #sg-review-modal .sr-filters button{font:600 11px 'IBM Plex Sans';padding:4px 10px;border:1px solid #3a4f78;border-radius:12px;background:transparent;color:#cdd6e6;cursor:pointer}
+    #sg-review-modal .sr-filters button.on{background:#fff;color:#16315E;border-color:#fff}
+    #sg-review-modal .sr-btn{font:600 11px 'IBM Plex Sans';padding:6px 12px;border:0;border-radius:6px;background:#B8860B;color:#fff;cursor:pointer}
+    #sg-review-modal .sr-btn.ghost{background:transparent;border:1px solid #6b7b9c;color:#e6ebf4}
+    #sg-review-modal .sr-btn:hover{filter:brightness(1.08)}
+    #sg-review-modal .sr-hint{padding:5px 14px;background:#1f2a44;color:#aab4c8;font-size:11px}
+    #sg-review-modal .sr-grid{flex:1 1 auto;overflow:auto;background:#0f1726;padding:10px;display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:8px;align-content:start}
+    #sg-review-modal .sr-cell{position:relative;border:3px solid transparent;border-radius:6px;overflow:hidden;cursor:pointer;background:#1b2538;user-select:none}
+    #sg-review-modal .sr-cell img{width:100%;height:118px;object-fit:cover;display:block;background:#243049}
+    #sg-review-modal .sr-cell.on{border-color:#2ecc71}
+    #sg-review-modal .sr-cell.off{opacity:.6}
+    #sg-review-modal .sr-cell .sr-meta{padding:3px 5px;font-size:9.5px;line-height:1.25;color:#c3ccdb}
+    #sg-review-modal .sr-cell .sr-fn{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    #sg-review-modal .sr-cell .sr-leg{color:#7fd7a0;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    #sg-review-modal .sr-cell .sr-badge{position:absolute;top:4px;left:4px;font:700 11px 'IBM Plex Mono';width:18px;height:18px;line-height:18px;text-align:center;border-radius:50%;background:#2ecc71;color:#06301a}
+    #sg-review-modal .sr-cell.off .sr-badge{display:none}
+    #sg-review-modal .sr-cell .sr-ai{position:absolute;top:4px;right:4px;font:700 8px 'IBM Plex Mono';padding:1px 4px;border-radius:7px;background:#B8860B;color:#fff}
+    #sg-review-modal .sr-empty{color:#8893a8;padding:30px;font-size:13px;grid-column:1/-1;text-align:center}
   </style>
   <script src="lib/leaflet.js"></script>
   <script src="lib/jszip.min.js"></script>
-  <script src="modules/signs.js?v=18"></script>
+  <script src="modules/signs.js?v=20"></script>
 </body>
 </html>
