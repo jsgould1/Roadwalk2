@@ -174,6 +174,7 @@
       var sign = 0;
       list.forEach(function (p, i) {
         p.postId = id + '_POST-' + pad4(i + 1);
+        p.pnum = i + 1;   // per-route post number shown on the map pin (matches the list ID)
         ensureSigns(p);
         p.signs.sort(function (a, b) { return minTs(a) - minTs(b); });
         p.signs.forEach(function (sg) { sign++; sg.sid = id + '_Sign-' + pad4(sign); });
@@ -287,7 +288,7 @@
       if (!isFinite(post.lat) || !isFinite(post.lng)) return;
       if (S.showPhotos === false) bounds.push([post.lat, post.lng]);
       var cls = 'sg-pin' + (post.confirmed ? '' : ' unconf') + (S.sel === post ? ' sel' : '');
-      var icon = L.divIcon({ className: '', html: '<div class="' + cls + '">' + post.n + '</div>', iconSize: [24, 24], iconAnchor: [12, 12] });
+      var icon = L.divIcon({ className: '', html: '<div class="' + cls + '">' + (post.pnum != null ? post.pnum : post.n) + '</div>', iconSize: [24, 24], iconAnchor: [12, 12] });
       L.marker([post.lat, post.lng], { icon: icon, zIndexOffset: 1000 }).on('click', function () { selectPost(post); }).addTo(S.postLayer);
     });
     if (bounds.length && !S._fitted) { try { S.map.fitBounds(bounds, { padding: [40, 40], maxZoom: 18 }); S._fitted = true; } catch (e) {} }
