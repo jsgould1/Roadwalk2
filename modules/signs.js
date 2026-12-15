@@ -812,6 +812,15 @@
     gg.addEventListener('input', function () { S.gap = +gg.value; $('sg-gap-v').textContent = gg.value + ' s'; });
     $('sg-detect').addEventListener('click', detect);
     $('sg-clear').addEventListener('click', function () { S.posts = S.posts.filter(function (p) { return p.confirmed || (S.scope !== '*' && postPark(p) !== S.scope); }); renumber(); persist(); S.sel = null; renderAll(); renderDetail(); });
+    $('sg-clearall').addEventListener('click', function () {
+      var inScope = S.posts.filter(function (p) { return S.scope === '*' || postPark(p) === S.scope; });
+      if (!inScope.length) { alert('No posts to clear in ' + scopeName() + '.'); return; }
+      var conf = inScope.filter(function (p) { return p.confirmed; }).length;
+      if (!confirm('Delete ALL ' + inScope.length + ' post(s) in ' + scopeName() + ' (' + conf + ' confirmed)? This cannot be undone.')) return;
+      S.posts = S.posts.filter(function (p) { return !(S.scope === '*' || postPark(p) === S.scope); });
+      renumber(); persist(); S.sel = null; renderAll(); renderDetail();
+      $('sg-hint').textContent = 'Cleared ' + inScope.length + ' post(s) from ' + scopeName() + '.';
+    });
     $('sg-confirm').addEventListener('click', function () { if (S.sel) { S.sel.confirmed = !S.sel.confirmed; if (S.sel.confirmed) S.sel = null; persist(); renderAll(); renderDetail(); } });
     $('sg-delete').addEventListener('click', function () { if (S.sel) { S.posts = S.posts.filter(function (p) { return p !== S.sel; }); S.sel = null; renumber(); persist(); renderAll(); renderDetail(); } });
     $('sg-label').addEventListener('input', function () { if (S.sel) { S.sel.label = this.value; } });
