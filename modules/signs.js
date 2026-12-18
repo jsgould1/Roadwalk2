@@ -576,11 +576,31 @@
     parks.forEach(function (u) { sectionsForPark(u).forEach(function (s) { if ((s.alignment || []).length >= 2) secs.push(s); }); });
     return secs;
   }
-  // Collect only the ~0.02° grid cells the routes actually pass through.
+  // Collect the ~0.02° grid cells the routes pass through — densified ALONG each
+  // segment (not just at vertices, so a long straight segment can't skip a cell)
+  // and expanded by one ring of neighbours so a wide buffer still catches signs
+  // in cells the route only grazes.
   function mlyCells(secs, step) {
     var cells = {};
-    secs.forEach(function (s) { s.alignment.forEach(function (c) { var gx = Math.floor(c[0] / step), gy = Math.floor(c[1] / step); cells[gx + ',' + gy] = [gx * step, gy * step]; }); });
-    return Object.keys(cells).map(function (k) { return cells[k]; });
+    function add(lng, lat) { var gx = Math.floor(lng / step), gy = Math.floor(lat / step); cells[gx + ',' + gy] = [gx, gy]; }
+    secs.forEach(function (s) {
+      var a = s.alignment;
+      for (var i = 0; i < a.length; i++) {
+        add(a[i][0], a[i][1]);
+        if (i > 0) {
+          var p = a[i - 1], q = a[i], dx = q[0] - p[0], dy = q[1] - p[1];
+          var n = Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / (step * 0.5)) || 1;
+          for (var k = 1; k < n; k++) add(p[0] + dx * k / n, p[1] + dy * k / n);
+        }
+      }
+    });
+    // one-ring neighbour expansion
+    var out = {};
+    Object.keys(cells).forEach(function (key) {
+      var gx = cells[key][0], gy = cells[key][1];
+      for (var ax = -1; ax <= 1; ax++) for (var ay = -1; ay <= 1; ay++) out[(gx + ax) + ',' + (gy + ay)] = [(gx + ax) * step, (gy + ay) * step];
+    });
+    return Object.keys(out).map(function (k) { return out[k]; });
   }
   function mlyFetch() {
     var tok = mlyToken();
@@ -589,12 +609,13 @@
     if (!secs.length) { alert('No route linework in ' + scopeName() + '. Load a park first (↻ Reload, or build it in the main app).'); return; }
     var step = 0.02, cells = mlyCells(secs, step);
     var lat0 = secs[0].alignment[0][1];
+    S._mlyLat0 = lat0;
     var projSecs = secs.map(function (s) { return s.alignment.map(function (c) { return projFt(c[1], c[0], lat0); }); });
-    var bufFt = (S.mlyBuf || 25) / 0.3048;
     var found = {}, done = 0;
+    $('sg-mly-fetch').disabled = true;
     $('sg-hint').textContent = 'Mapillary: fetching ' + cells.length + ' cell(s)…';
     (function fetchCell(i) {
-      if (i >= cells.length) { mlyFinish(found); return; }
+      if (i >= cells.length) { $('sg-mly-fetch').disabled = false; mlyFinish(found); return; }
       var c = cells[i], bbox = c[0].toFixed(5) + ',' + c[1].toFixed(5) + ',' + (c[0] + step).toFixed(5) + ',' + (c[1] + step).toFixed(5);
       fetch(MLY_GRAPH + '/map_features?fields=id,object_value,geometry,first_seen_at,last_seen_at&bbox=' + bbox + '&limit=2000', { headers: { Authorization: 'OAuth ' + tok } })
         .then(function (r) { if (r.status === 401) throw new Error('401'); return r.json(); })
@@ -604,13 +625,14 @@
             var g = f.geometry && f.geometry.coordinates; if (!g || found[f.id]) return;
             var P = projFt(g[1], g[0], lat0), best = 1e18;
             for (var k = 0; k < projSecs.length; k++) { var r2 = nearestOnLine(P, projSecs[k]); if (r2.d < best) best = r2.d; }
-            if (best <= bufFt) found[f.id] = { id: f.id, value: f.object_value, cat: (f.object_value || '').split('--')[0], lat: g[1], lng: g[0], first: f.first_seen_at, last: f.last_seen_at, distFt: best };
+            // keep ALL classified signs with their true distance; buffer filtering happens at render
+            found[f.id] = { id: f.id, value: f.object_value, cat: (f.object_value || '').split('--')[0], lat: g[1], lng: g[0], first: f.first_seen_at, last: f.last_seen_at, distFt: best };
           });
-          done++; $('sg-hint').textContent = 'Mapillary: ' + done + '/' + cells.length + ' cells · ' + Object.keys(found).length + ' sign(s) near routes…';
+          done++; $('sg-hint').textContent = 'Mapillary: ' + done + '/' + cells.length + ' cells · ' + Object.keys(found).length + ' classified sign(s)…';
           fetchCell(i + 1);
         })
         .catch(function (e) {
-          if (String(e.message) === '401') { alert('Mapillary token rejected (401). Re-enter it.'); $('sg-hint').textContent = ''; return; }
+          if (String(e.message) === '401') { $('sg-mly-fetch').disabled = false; alert('Mapillary token rejected (401). Re-enter it with 🔑 Set token.'); $('sg-hint').textContent = ''; return; }
           done++; fetchCell(i + 1);
         });
     })(0);
@@ -619,8 +641,36 @@
     S.mly = Object.keys(found).map(function (k) { return found[k]; });
     S.mlyById = {}; S.mly.forEach(function (f) { S.mlyById[f.id] = f; });
     renderMlyLayer();
-    var miss = S.mly.filter(mlyIsMissed).length;
-    $('sg-hint').textContent = 'Mapillary: ' + S.mly.length + ' sign lead(s) near routes · ' + miss + ' not yet on a post (possible misses). Red ring = missed. Click a dot → image + “Create post here”.';
+    if (!S.mly.length) { $('sg-hint').textContent = 'Mapillary: no classified traffic signs found near these routes. Coverage may be sparse here.'; return; }
+    var minFt = Math.min.apply(null, S.mly.map(function (f) { return f.distFt; }));
+    mlyReport('fetched ' + S.mly.length + ' classified sign(s); nearest is ' + Math.round(minFt) + ' ft (' + Math.round(minFt * 0.3048) + ' m) from a route. Adjust Buffer to include more/fewer.');
+  }
+  // Count + describe what the current buffer shows (called live from the buffer input too).
+  function mlyReport(extra) {
+    var bufFt = (S.mlyBuf || 25) / 0.3048;
+    var within = S.mly.filter(function (f) { return f.distFt <= bufFt; });
+    var miss = within.filter(mlyIsMissed).length;
+    $('sg-hint').textContent = 'Mapillary @ ' + (S.mlyBuf || 25) + ' m: ' + within.length + ' lead(s) · ' + miss + ' not on a post (red ring)' + (extra ? ' · ' + extra : '') + '. Click a dot → image + “Create post here”.';
+  }
+  function mlyIsMissed(f) {
+    var thr = 20 / 0.3048, lat0 = f.lat, P = projFt(f.lat, f.lng, lat0);
+    for (var i = 0; i < S.posts.length; i++) { var p = S.posts[i]; if (!isFinite(p.lat)) continue; var q = projFt(p.lat, p.lng, lat0); if (Math.hypot(P[0] - q[0], P[1] - q[1]) <= thr) return false; }
+    return true;
+  }
+  function renderMlyLayer() {
+    if (!S.map) return;
+    if (!S.mlyLayer) S.mlyLayer = L.layerGroup().addTo(S.map);
+    S.mlyLayer.clearLayers();
+    if (!S.mlyShow) return;
+    var bufFt = (S.mlyBuf || 25) / 0.3048;
+    S.mly.forEach(function (f) {
+      if (f.distFt > bufFt) return;                 // buffer filter at render time (live via slider)
+      var missed = mlyIsMissed(f);
+      if (S.mlyMissed && !missed) return;
+      var mk = L.circleMarker([f.lat, f.lng], { radius: 6, weight: missed ? 3 : 1, color: missed ? '#E8130B' : '#fff', fillColor: MLY_CATS[f.cat] || '#8E44AD', fillOpacity: 0.9 });
+      mk.on('click', function () { mlyOpenPopup(f, mk); });
+      mk.addTo(S.mlyLayer);
+    });
   }
   function mlyIsMissed(f) {
     var thr = 20 / 0.3048, lat0 = f.lat, P = projFt(f.lat, f.lng, lat0);
@@ -658,8 +708,14 @@
         div.querySelector('.mly-link').href = imgId ? ('https://www.mapillary.com/app/?pKey=' + imgId) : ('https://www.mapillary.com/app/?lat=' + f.lat + '&lng=' + f.lng + '&z=19');
         if (!imgId) { thumb.textContent = '(no image)'; return; }
         return fetch(MLY_GRAPH + '/' + imgId + '?fields=thumb_1024_url', { headers: { Authorization: 'OAuth ' + tok } }).then(function (r) { return r.json(); }).then(function (im) {
-          if (im.thumb_1024_url) { thumb.innerHTML = '<img src="' + im.thumb_1024_url + '" style="width:100%;border-radius:4px">'; f._thumb = im.thumb_1024_url; f._imgId = imgId; }
-          else thumb.textContent = '(no image)';
+          if (im.thumb_1024_url) {
+            f._imgId = imgId;
+            var img = new Image();
+            img.style.cssText = 'width:100%;border-radius:4px';
+            img.onload = function () { f._thumb = im.thumb_1024_url; thumb.innerHTML = ''; thumb.appendChild(img); };
+            img.onerror = function () { thumb.innerHTML = '<span style="color:#B33A2F">⚠ image blocked (likely AECOM VPN blocks Mapillary\'s image CDN). Use the Mapillary ↗ link, or view off-VPN.</span>'; };
+            img.src = im.thumb_1024_url;
+          } else thumb.textContent = '(no image)';
         });
       }).catch(function () { thumb.textContent = '(image unavailable)'; });
     div.querySelector('.mly-mk').onclick = function () { mlyCreatePost(f); if (S.map) S.map.closePopup(); };
@@ -1317,7 +1373,7 @@
     var mt = $('sg-mly-token'); if (mt) mt.addEventListener('click', mlyPromptToken);
     var ms = $('sg-mly-show'); if (ms) { S.mlyShow = ms.checked; ms.addEventListener('change', function () { S.mlyShow = ms.checked; renderMlyLayer(); }); }
     var mm = $('sg-mly-missed'); if (mm) { S.mlyMissed = mm.checked; mm.addEventListener('change', function () { S.mlyMissed = mm.checked; renderMlyLayer(); }); }
-    var mb = $('sg-mly-buf'); if (mb) { S.mlyBuf = +mb.value || 25; mb.addEventListener('change', function () { S.mlyBuf = Math.max(5, +mb.value || 25); }); }
+    var mb = $('sg-mly-buf'); if (mb) { S.mlyBuf = +mb.value || 25; mb.addEventListener('input', function () { S.mlyBuf = Math.max(5, +mb.value || 25); renderMlyLayer(); if (S.mly.length) mlyReport(); }); }
     var svp = $('sg-sv-place'); if (svp) svp.addEventListener('click', function () { S.svArmedPlace = !S.svArmedPlace; syncSvPlaceBtn(); svStatus(S.svArmedPlace ? 'Place mode ON — click the base of the sign/post.' : 'Place mode OFF — drag to look around / click arrows to move.', true); });
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && $('sg-sv') && $('sg-sv').style.display === 'flex') closeSvModal(); });
     $('sg-report').addEventListener('change', function () { var v = this.value; this.value = ''; if (v === 'basic') report(); else if (v === 'advanced') reportAdvanced(); });
