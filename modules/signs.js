@@ -13,7 +13,9 @@
 
   var S = { allPhotos: [], scope: '*', photoType: 'sign', pool: [], photos: [], posts: [], sel: null, multi: {},
             map: null, base: null, photoLayer: null, postLayer: null, routeLayer: null, bundle: null, libParks: {},
-            radius: 12, gap: 45, nearM: 45, assignMode: false, selPhotos: {}, _knownParks: {}, showRoutes: true, showPosts: true, showPhotos: true };
+            radius: 12, gap: 45, nearM: 45, assignMode: false, selPhotos: {}, _knownParks: {}, showRoutes: true, showPosts: true, showPhotos: true,
+            svArming: false, svPano: null, svDiv: null, svArmedPlace: true, _svWired: false, svSeedAim: null,
+            mly: [], mlyLayer: null, mlyShow: true, mlyMissed: false, mlyBuf: 25, mlyById: {} };
   // Photo type tags (group_type) from the main app; only the selected type is clustered into posts.
   var PHOTO_TYPES = { sign: 'Signs', mile_marker: 'Mile Markers', culvert: 'Drainage', pavement: 'Pavement', gate: 'Gates', swale: 'Swales', guardrail: 'Guardrails', wall: 'Ret. Walls', parking: 'Parking', curb: 'Curbs', curb_gutter: 'Curb & Gutter', sidewalk: 'Sidewalks', edge_drop: 'Edge Drops', bridge: 'Bridges', other: 'Other' };
   function typeLabel(t) { return PHOTO_TYPES[t] || (t ? t : '(untagged)'); }
@@ -224,6 +226,8 @@
     var rt = $('sg-routes'); if (rt) { S.showRoutes = rt.checked; rt.addEventListener('change', function () { S.showRoutes = rt.checked; renderRoutes(); }); }
     var sp = $('sg-showposts'); if (sp) { S.showPosts = sp.checked; sp.addEventListener('change', function () { S.showPosts = sp.checked; renderMap(); }); }
     var sh = $('sg-showphotos'); if (sh) { S.showPhotos = sh.checked; sh.addEventListener('change', function () { S.showPhotos = sh.checked; renderMap(); }); }
+    // Armed Street-View capture: a bare map click (not on a dot) opens SV there.
+    S.map.on('click', function (e) { if (S.svArming) { openSvAt(e.latlng.lat, e.latlng.lng, e.latlng.lat, e.latlng.lng); } });
   }
   function setBase(kind) {
     if (S.base) { S.map.removeLayer(S.base); S.base = null; }
@@ -303,7 +307,11 @@
     var sel = {}; sel[p.id] = true;
     var wrap = document.createElement('div'); wrap.className = 'sg-nearpop';
     var head = document.createElement('div'); head.className = 'np-head';
-    head.innerHTML = '<b>' + esc(p._signLegend || 'Sign') + '</b><br>' + near.length + ' sign photo(s) within ' + maxM + ' m — tick the ones for this post';
+    var svBtn = document.createElement('button'); svBtn.className = 'np-sv'; svBtn.title = 'Open Street View aimed at this sign to drop a post by ray-cast'; svBtn.textContent = '📍 Street View';
+    svBtn.onclick = function () { if (S.map) S.map.closePopup(); openSvAt(p.lat, p.lng, p.lat, p.lng); };
+    head.appendChild(svBtn);
+    var ht = document.createElement('div'); ht.innerHTML = '<b>' + esc(p._signLegend || 'Sign') + '</b><br>' + near.length + ' sign photo(s) within ' + maxM + ' m — tick the ones for this post';
+    head.appendChild(ht);
     wrap.appendChild(head);
     var list = document.createElement('div'); list.className = 'np-list';
     near.forEach(function (q) {
@@ -338,10 +346,340 @@
     return wrap;
   }
   function onPhotoClick(p, mk) {
+    if (S.svArming) { openSvAt(p.lat, p.lng, p.lat, p.lng); return; }   // armed: open Street View aimed at this sign photo
     if (!S.sel) { if (mk) mk.bindPopup(buildNearbyPopup(p), { maxWidth: 360, minWidth: 300 }).openPopup(); return; }   // no active post: nearby-signs picker
     if (S.sel.photoIds.indexOf(p.id) >= 0) { removePhotoFromPost(S.sel, p.id); }   // toggle membership
     else { var o = postOfPhoto(p.id); if (o) removePhotoFromPost(o, p.id); S.sel.signs.push({ photoIds: [p.id] }); syncPhotoIds(S.sel); }
     recalcPost(S.sel); persist(); renderAll(); renderDetail();
+  }
+
+  // ---- Street View post capture (ray-cast) ---------------------------------
+  // Ported from the main app (index.html): drop a POST at a precise ground
+  // location by clicking it in a Google Street View panorama. The click pixel
+  // is converted to a (heading, pitch) ray and intersected with a flat ground
+  // plane SV_CAMERA_HEIGHT_FT below the camera.
+  var GOOGLE_KEY = 'AIzaSyC08XlTHR2qzT46s19YGKBzjixAznwlzjM';   // same key the main app hardcodes
+  var SV_CAMERA_HEIGHT_FT = 8.2, RAY_MAX_DIST_FT = 500, RAY_MIN_PITCH_DEG = 1.0;
+  var SV_PHOTO_FOV_MIN = 10, SV_PHOTO_FOV_MAX = 120, SV_PHOTO_ZOOM_LEVEL = 1, SV_PHOTO_SIZE = '1280x1280';
+
+  // Lazy-load Google Maps JS (v=3, no loading=async — bundles geometry so the
+  // corporate proxy can't corrupt the separate chunk). Resolves when ready.
+  function ensureGoogleSDK() {
+    if (window._rwGoogleReady) return window._rwGoogleReady;
+    window._rwGoogleReady = new Promise(function (resolve, reject) {
+      if (window.google && window.google.maps && window.google.maps.StreetViewPanorama) { resolve(); return; }
+      var s = document.createElement('script');
+      s.src = 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(GOOGLE_KEY) + '&v=3';
+      s.async = true; s.defer = true;
+      s.onerror = function () { reject(new Error('Google Maps JS load failed (check key / billing / proxy)')); };
+      s.onload = function () { resolve(); };
+      document.head.appendChild(s);
+    });
+    return window._rwGoogleReady;
+  }
+
+  // Cast a ray from the camera at heading/pitch to a ground plane. -> [lat,lng] or null.
+  function rayCastToGround(pano, headingDeg, pitchDeg) {
+    if (!pano || !pano.getPosition) return null;
+    if (pitchDeg >= -RAY_MIN_PITCH_DEG) return null;           // looking up / horizon
+    var pitchRad = pitchDeg * Math.PI / 180;
+    var horizFt = SV_CAMERA_HEIGHT_FT / Math.tan(-pitchRad);
+    if (!isFinite(horizFt) || horizFt > RAY_MAX_DIST_FT || horizFt < 0) return null;
+    var pos = pano.getPosition(), camLat = pos.lat(), camLng = pos.lng();
+    var headRad = headingDeg * Math.PI / 180;                  // 0=N, +90=E
+    var dEastFt = horizFt * Math.sin(headRad), dNorthFt = horizFt * Math.cos(headRad);
+    var FT_PER_DEG_LAT = 364320;
+    var dLat = dNorthFt / FT_PER_DEG_LAT;
+    var dLng = dEastFt / (FT_PER_DEG_LAT * Math.cos(camLat * Math.PI / 180));
+    return [camLat + dLat, camLng + dLng];
+  }
+
+  // Click pixel -> (heading, pitch) given the pano's current POV + zoom.
+  function pixelToHeadingPitch(pano, panoDiv, clientX, clientY) {
+    var rect = panoDiv.getBoundingClientRect(), w = rect.width, h = rect.height;
+    if (w < 20 || h < 20) return null;
+    var px = clientX - rect.left, py = clientY - rect.top;
+    var zoom = (pano.getZoom && pano.getZoom()) || 1;
+    var hFovDeg = 180 / Math.pow(2, zoom), halfH = hFovDeg / 2, halfV = halfH * (h / w);
+    var dxNorm = (px - w / 2) / (w / 2), dyNorm = (py - h / 2) / (h / 2);
+    var pov = pano.getPov();
+    return { headingDeg: pov.heading + dxNorm * halfH, pitchDeg: pov.pitch - dyNorm * halfV };
+  }
+
+  // Initial compass bearing from camera -> aim point (degrees, 0=N).
+  function bearingTo(aLat, aLng, bLat, bLng) {
+    var r = Math.PI / 180;
+    var y = Math.sin((bLng - aLng) * r) * Math.cos(bLat * r);
+    var x = Math.cos(aLat * r) * Math.sin(bLat * r) - Math.sin(aLat * r) * Math.cos(bLat * r) * Math.cos((bLng - aLng) * r);
+    return (Math.atan2(y, x) / r + 360) % 360;
+  }
+
+  function svStatus(msg, ok) { var el = $('sg-sv-status'); if (el) { el.textContent = msg || ''; el.style.color = ok === false ? '#ff8a80' : (ok ? '#9be29b' : '#cdd6e6'); } }
+  function showSvModal() { var m = $('sg-sv'); if (m) m.style.display = 'flex'; }
+  function closeSvModal() {
+    var m = $('sg-sv'); if (m) m.style.display = 'none';
+    S.svPano = null; var d = $('sg-sv-pano'); if (d) d.innerHTML = '';
+  }
+
+  // Arm the next map/dot click to open Street View there.
+  function armSvCapture() {
+    S.svArming = true;
+    var mc = S.map && S.map.getContainer(); if (mc) mc.style.cursor = 'crosshair';
+    $('sg-hint').textContent = 'Street View: click a point on the map (or a sign dot) to open Street View there, then click the sign on the ground.';
+    var b = $('sg-svpost'); if (b) b.classList.add('primary');
+  }
+  function disarmSvCapture() {
+    S.svArming = false;
+    var mc = S.map && S.map.getContainer(); if (mc) mc.style.cursor = '';
+    var b = $('sg-svpost'); if (b) b.classList.remove('primary');
+  }
+
+  // Open Street View near (camLat,camLng), aimed toward (aimLat,aimLng).
+  function openSvAt(camLat, camLng, aimLat, aimLng) {
+    disarmSvCapture();
+    if (aimLat == null) { aimLat = camLat; aimLng = camLng; }
+    S.svSeedAim = { lat: aimLat, lng: aimLng };
+    $('sg-hint').textContent = 'Loading Street View…';
+    ensureGoogleSDK().then(function () {
+      var svc = new google.maps.StreetViewService();
+      // Escalate: tight outdoor → wide outdoor → wide any-source. Mountain-road
+      // coverage is sparse, so a small radius often misses the nearest pano.
+      var tries = [
+        { radius: 120, source: google.maps.StreetViewSource.OUTDOOR },
+        { radius: 400, source: google.maps.StreetViewSource.OUTDOOR },
+        { radius: 400 },
+      ];
+      (function attempt(i) {
+        if (i >= tries.length) {
+          alert('No Street View imagery within ~400 m of that spot. Try a point closer to the road.');
+          $('sg-hint').textContent = ''; return;
+        }
+        var req = { location: { lat: camLat, lng: camLng }, radius: tries[i].radius };
+        if (tries[i].source) req.source = tries[i].source;
+        svc.getPanorama(req, function (data, status) {
+          if (status !== 'OK' || !data || !data.location) { attempt(i + 1); return; }
+          onPano(data);
+        });
+      })(0);
+      function onPano(data) {
+        var panoDiv = $('sg-sv-pano'); panoDiv.innerHTML = '';
+        var camPos = data.location.latLng;
+        var heading = bearingTo(camPos.lat(), camPos.lng(), aimLat, aimLng);
+        var pano = new google.maps.StreetViewPanorama(panoDiv, {
+          pano: data.location.pano,
+          pov: { heading: heading, pitch: -10 }, zoom: 1,
+          addressControl: false, fullscreenControl: true,
+          motionTracking: false, motionTrackingControl: false,
+          clickToGo: true, linksControl: true, showRoadLabels: true,
+        });
+        S.svPano = pano; S.svDiv = panoDiv; S.svArmedPlace = true;
+        syncSvPlaceBtn();
+        if (!S._svWired) { wireSvClick(panoDiv); S._svWired = true; }
+        showSvModal();
+        svStatus('Place mode ON — click the base of the sign/post on the ground.', true);
+        $('sg-hint').textContent = '';
+      }
+    }).catch(function (err) { alert('Street View failed: ' + (err && err.message || err)); $('sg-hint').textContent = ''; });
+  }
+
+  function syncSvPlaceBtn() {
+    var b = $('sg-sv-place'); if (!b) return;
+    b.classList.toggle('on', !!S.svArmedPlace);
+    b.textContent = S.svArmedPlace ? '🎯 Place mode: ON' : '🎯 Place mode: OFF';
+    if (S.svDiv) S.svDiv.style.cursor = S.svArmedPlace ? 'crosshair' : '';
+  }
+
+  // Click capture on the pano: a genuine click (not drag/long-press) while in
+  // place mode raycasts to the ground and drops a post there.
+  function wireSvClick(panoDiv) {
+    var dx0 = 0, dy0 = 0, t0 = 0;
+    panoDiv.addEventListener('pointerdown', function (e) { dx0 = e.clientX; dy0 = e.clientY; t0 = e.timeStamp; }, true);
+    panoDiv.addEventListener('pointerup', function (e) {
+      if (!S.svArmedPlace || !S.svPano) return;
+      if (Math.hypot(e.clientX - dx0, e.clientY - dy0) > 6) return;   // a drag (pan), not a click
+      if (e.timeStamp - t0 > 400) return;                            // a long-press
+      e.stopPropagation(); e.preventDefault();                       // suppress pano click-to-navigate
+      var ang = pixelToHeadingPitch(S.svPano, panoDiv, e.clientX, e.clientY);
+      if (!ang) { svStatus('Could not resolve the click angle — try again.', false); return; }
+      var tgt = rayCastToGround(S.svPano, ang.headingDeg, ang.pitchDeg);
+      if (!tgt) { svStatus('Click lower — on the ground, not the sky or horizon.', false); return; }
+      placePostFromSv(tgt[0], tgt[1], ang);
+    }, true);
+  }
+
+  // Fetch a Static Street View snapshot framed at the clicked angles.
+  function fetchStaticSV(pano, ang) {
+    var pos = pano.getPosition(), panoId = pano.getPano && pano.getPano();
+    var fovDeg = Math.max(SV_PHOTO_FOV_MIN, Math.min(SV_PHOTO_FOV_MAX, 180 / Math.pow(2, SV_PHOTO_ZOOM_LEVEL)));
+    var params = new URLSearchParams({ size: SV_PHOTO_SIZE, heading: ang.headingDeg.toFixed(2), pitch: ang.pitchDeg.toFixed(2), fov: fovDeg.toFixed(2), key: GOOGLE_KEY, return_error_code: 'true' });
+    if (panoId) params.set('pano', panoId); else params.set('location', pos.lat() + ',' + pos.lng());
+    return fetch('https://maps.googleapis.com/maps/api/streetview?' + params.toString()).then(function (res) {
+      if (!res.ok) throw new Error('Static SV HTTP ' + res.status);
+      return res.blob();
+    }).then(function (blob) {
+      if (!blob.type.indexOf || blob.type.indexOf('image/') !== 0) throw new Error('non-image response');
+      return new Promise(function (resolve, reject) { var r = new FileReader(); r.onload = function () { resolve(r.result); }; r.onerror = function () { reject(new Error('read failed')); }; r.readAsDataURL(blob); });
+    }).then(function (dataUrl) {
+      return { dataUrl: dataUrl, source: 'streetview-static', captured_at: new Date().toISOString(),
+        meta: { pano_id: panoId, heading: ang.headingDeg, pitch: ang.pitchDeg, fov: fovDeg, from_camera_pos: { lat: pos.lat(), lng: pos.lng() } } };
+    });
+  }
+
+  function placePostFromSv(lat, lng, ang) {
+    var pano = S.svPano;
+    var n = S.posts.reduce(function (m, p) { return Math.max(m, p.n); }, 0) + 1;
+    var post = { id: 'sp' + Date.now() + Math.random().toString(36).slice(2, 6), n: n,
+      photoIds: [], signs: [], confirmed: false, label: '',
+      lat: lat, lng: lng, route: '', route_name: '', lot: '', sta: null,
+      _park: (S.scope !== '*' ? S.scope : ''), source: 'streetview-raycast',
+      _sv_camera: pano && pano.getPosition ? { lat: pano.getPosition().lat(), lng: pano.getPosition().lng() } : null,
+      _sv_pano_id: pano && pano.getPano ? pano.getPano() : null };
+    snapPost(post, false);                 // route + station from nearest centerline
+    S.posts.push(post); renumber(); persist(); selectPost(post);
+    var staTxt = isFinite(post.sta) ? ' · STA ' + fmtSta(post.sta) : '';
+    svStatus('✓ Post placed' + (post.route ? ' on ' + post.route : '') + staTxt + '. Fetching snapshot…', true);
+    $('sg-hint').textContent = 'Post ' + (post.pnum || post.n) + ' placed from Street View' + (post.route ? ' on ' + post.route + staTxt : '') + '. Click sign dots to attach field photos, or ✓ Confirm.';
+    // Fire-and-forget snapshot attach
+    fetchStaticSV(pano, ang).then(function (photo) {
+      post._sv_photo = photo; persist();
+      if (S.sel === post) renderDetail();
+      svStatus('✓ Post placed + Street View snapshot attached. Click again to place another, or ✕ Close.', true);
+    }).catch(function (err) {
+      svStatus('✓ Post placed (snapshot failed: ' + (err && err.message || err) + ')', false);
+    });
+  }
+
+  // ---- Mapillary (guidance-only sign leads) --------------------------------
+  // Mapillary is GUIDANCE ONLY: it surfaces sign leads (location + class +
+  // MUTCD hint) and flags signs with no post ("possible misses"). The stored /
+  // exported data must be backed by the user's OWN images (field photo or SV
+  // capture). Posts seeded from a lead are tagged source:'mapillary-guided'.
+  var MLY_GRAPH = 'https://graph.mapillary.com';
+  // Classified sign categories we keep (skip generic 'object--*' and 'marking--*').
+  var MLY_CATS = { regulatory: '#8E44AD', warning: '#E67E22', information: '#2980B9', complementary: '#16A085', construction: '#E74C3C', general: '#7F8C8D' };
+  function mlyToken() { try { return localStorage.getItem('rw2_mly_token') || ''; } catch (e) { return ''; } }
+  function mlySetToken(t) { try { localStorage.setItem('rw2_mly_token', t || ''); } catch (e) {} }
+  function mlyIsSign(v) { return !!MLY_CATS[(v || '').split('--')[0]]; }
+  // Minimal value->MUTCD hints (guidance; expand as needed).
+  var MLY_MUTCD = { 'regulatory--stop--g1': 'R1-1', 'regulatory--yield--g1': 'R1-2', 'regulatory--no-entry--g1': 'R5-1',
+    'regulatory--no-parking--g1': 'R8-3', 'regulatory--one-way-left--g1': 'R6-1L', 'regulatory--one-way-right--g1': 'R6-1R',
+    'regulatory--do-not-enter--g1': 'R5-1', 'regulatory--keep-right--g1': 'R4-7', 'regulatory--speed-limit--g1': 'R2-1',
+    'warning--curve-left--g1': 'W1-2L', 'warning--curve-right--g1': 'W1-2R', 'warning--pedestrians-crossing--g4': 'W11-2',
+    'warning--winding-road-first-left--g1': 'W1-5L', 'warning--road-narrows--g1': 'W5-1',
+    'complementary--chevron-left--g1': 'W1-8L', 'complementary--chevron-right--g1': 'W1-8R' };
+  function mlyMutcd(v) { return MLY_MUTCD[v] || ''; }
+  function mlyClassLabel(v) { var p = (v || '').split('--'); return p.length >= 2 ? p[1].replace(/-/g, ' ') : (v || ''); }
+
+  function inScopeSections() {
+    var parks = S.scope === '*' ? parksWithLinework() : [S.scope];
+    var secs = [];
+    parks.forEach(function (u) { sectionsForPark(u).forEach(function (s) { if ((s.alignment || []).length >= 2) secs.push(s); }); });
+    return secs;
+  }
+  // Collect only the ~0.02° grid cells the routes actually pass through.
+  function mlyCells(secs, step) {
+    var cells = {};
+    secs.forEach(function (s) { s.alignment.forEach(function (c) { var gx = Math.floor(c[0] / step), gy = Math.floor(c[1] / step); cells[gx + ',' + gy] = [gx * step, gy * step]; }); });
+    return Object.keys(cells).map(function (k) { return cells[k]; });
+  }
+  function mlyFetch() {
+    var tok = mlyToken();
+    if (!tok) { mlyPromptToken(); return; }
+    var secs = inScopeSections();
+    if (!secs.length) { alert('No route linework in ' + scopeName() + '. Load a park first (↻ Reload, or build it in the main app).'); return; }
+    var step = 0.02, cells = mlyCells(secs, step);
+    var lat0 = secs[0].alignment[0][1];
+    var projSecs = secs.map(function (s) { return s.alignment.map(function (c) { return projFt(c[1], c[0], lat0); }); });
+    var bufFt = (S.mlyBuf || 25) / 0.3048;
+    var found = {}, done = 0;
+    $('sg-hint').textContent = 'Mapillary: fetching ' + cells.length + ' cell(s)…';
+    (function fetchCell(i) {
+      if (i >= cells.length) { mlyFinish(found); return; }
+      var c = cells[i], bbox = c[0].toFixed(5) + ',' + c[1].toFixed(5) + ',' + (c[0] + step).toFixed(5) + ',' + (c[1] + step).toFixed(5);
+      fetch(MLY_GRAPH + '/map_features?fields=id,object_value,geometry,first_seen_at,last_seen_at&bbox=' + bbox + '&limit=2000', { headers: { Authorization: 'OAuth ' + tok } })
+        .then(function (r) { if (r.status === 401) throw new Error('401'); return r.json(); })
+        .then(function (d) {
+          (d.data || []).forEach(function (f) {
+            if (!mlyIsSign(f.object_value)) return;
+            var g = f.geometry && f.geometry.coordinates; if (!g || found[f.id]) return;
+            var P = projFt(g[1], g[0], lat0), best = 1e18;
+            for (var k = 0; k < projSecs.length; k++) { var r2 = nearestOnLine(P, projSecs[k]); if (r2.d < best) best = r2.d; }
+            if (best <= bufFt) found[f.id] = { id: f.id, value: f.object_value, cat: (f.object_value || '').split('--')[0], lat: g[1], lng: g[0], first: f.first_seen_at, last: f.last_seen_at, distFt: best };
+          });
+          done++; $('sg-hint').textContent = 'Mapillary: ' + done + '/' + cells.length + ' cells · ' + Object.keys(found).length + ' sign(s) near routes…';
+          fetchCell(i + 1);
+        })
+        .catch(function (e) {
+          if (String(e.message) === '401') { alert('Mapillary token rejected (401). Re-enter it.'); $('sg-hint').textContent = ''; return; }
+          done++; fetchCell(i + 1);
+        });
+    })(0);
+  }
+  function mlyFinish(found) {
+    S.mly = Object.keys(found).map(function (k) { return found[k]; });
+    S.mlyById = {}; S.mly.forEach(function (f) { S.mlyById[f.id] = f; });
+    renderMlyLayer();
+    var miss = S.mly.filter(mlyIsMissed).length;
+    $('sg-hint').textContent = 'Mapillary: ' + S.mly.length + ' sign lead(s) near routes · ' + miss + ' not yet on a post (possible misses). Red ring = missed. Click a dot → image + “Create post here”.';
+  }
+  function mlyIsMissed(f) {
+    var thr = 20 / 0.3048, lat0 = f.lat, P = projFt(f.lat, f.lng, lat0);
+    for (var i = 0; i < S.posts.length; i++) { var p = S.posts[i]; if (!isFinite(p.lat)) continue; var q = projFt(p.lat, p.lng, lat0); if (Math.hypot(P[0] - q[0], P[1] - q[1]) <= thr) return false; }
+    return true;
+  }
+  function renderMlyLayer() {
+    if (!S.map) return;
+    if (!S.mlyLayer) S.mlyLayer = L.layerGroup().addTo(S.map);
+    S.mlyLayer.clearLayers();
+    if (!S.mlyShow) return;
+    S.mly.forEach(function (f) {
+      var missed = mlyIsMissed(f);
+      if (S.mlyMissed && !missed) return;
+      var mk = L.circleMarker([f.lat, f.lng], { radius: 6, weight: missed ? 3 : 1, color: missed ? '#E8130B' : '#fff', fillColor: MLY_CATS[f.cat] || '#8E44AD', fillOpacity: 0.9 });
+      mk.on('click', function () { mlyOpenPopup(f, mk); });
+      mk.addTo(S.mlyLayer);
+    });
+  }
+  function mlyOpenPopup(f, mk) {
+    var tok = mlyToken(), mutcd = mlyMutcd(f.value), missed = mlyIsMissed(f);
+    var div = document.createElement('div'); div.className = 'sg-nearpop'; div.style.width = '300px';
+    div.innerHTML = '<div class="np-head"><b>' + esc(mlyClassLabel(f.value)) + '</b>' + (mutcd ? ' <span style="color:#16315E">(' + esc(mutcd) + ')</span>' : '') +
+      '<br><span style="font-size:10.5px;color:#5b6673">' + esc(f.value) + '</span><br>' +
+      (missed ? '<span style="color:#E8130B;font-weight:600">● not on a post (possible miss)</span>' : '<span style="color:#1a7f37">● has a nearby post</span>') +
+      '<br><span style="font-size:10.5px;color:#5b6673">seen ' + esc((f.last || '').slice(0, 10)) + ' · ' + Math.round(f.distFt) + ' ft from route</span></div>' +
+      '<div class="mly-thumb" style="margin:6px 0;min-height:60px;color:#5b6673;font-size:11px">loading image…</div>' +
+      '<div class="np-bar"><a class="mly-link" target="_blank" rel="noopener" style="font-size:11px;color:#16315E">Mapillary ↗</a>' +
+      '<button class="mly-mk">➕ Create post here (guidance)</button></div>' +
+      '<div style="font-size:9.5px;color:#9BA0A8;margin-top:4px">Image © Mapillary contributors (CC BY-SA). Guidance only — confirm with your own photos.</div>';
+    var thumb = div.querySelector('.mly-thumb');
+    fetch(MLY_GRAPH + '/' + f.id + '?fields=images', { headers: { Authorization: 'OAuth ' + tok } })
+      .then(function (r) { return r.json(); }).then(function (d) {
+        var imgId = d.images && d.images.data && d.images.data[0] && d.images.data[0].id;
+        div.querySelector('.mly-link').href = imgId ? ('https://www.mapillary.com/app/?pKey=' + imgId) : ('https://www.mapillary.com/app/?lat=' + f.lat + '&lng=' + f.lng + '&z=19');
+        if (!imgId) { thumb.textContent = '(no image)'; return; }
+        return fetch(MLY_GRAPH + '/' + imgId + '?fields=thumb_1024_url', { headers: { Authorization: 'OAuth ' + tok } }).then(function (r) { return r.json(); }).then(function (im) {
+          if (im.thumb_1024_url) { thumb.innerHTML = '<img src="' + im.thumb_1024_url + '" style="width:100%;border-radius:4px">'; f._thumb = im.thumb_1024_url; f._imgId = imgId; }
+          else thumb.textContent = '(no image)';
+        });
+      }).catch(function () { thumb.textContent = '(image unavailable)'; });
+    div.querySelector('.mly-mk').onclick = function () { mlyCreatePost(f); if (S.map) S.map.closePopup(); };
+    mk.bindPopup(div, { maxWidth: 340, minWidth: 280 }).openPopup();
+  }
+  function mlyCreatePost(f) {
+    var n = S.posts.reduce(function (m, p) { return Math.max(m, p.n); }, 0) + 1;
+    var post = { id: 'sp' + Date.now() + Math.random().toString(36).slice(2, 6), n: n, photoIds: [], signs: [], confirmed: false,
+      label: mlyClassLabel(f.value) + (mlyMutcd(f.value) ? (' (' + mlyMutcd(f.value) + ')') : ''),
+      lat: f.lat, lng: f.lng, route: '', route_name: '', lot: '', sta: null,
+      _park: (S.scope !== '*' ? S.scope : ''), source: 'mapillary-guided',
+      _mly: { feature_id: f.id, value: f.value, mutcd: mlyMutcd(f.value), first_seen: f.first, last_seen: f.last, image_id: f._imgId || null, thumb_url: f._thumb || null } };
+    snapPost(post, false);
+    S.posts.push(post); renumber(); persist(); selectPost(post);
+    renderMlyLayer();
+    $('sg-hint').textContent = 'Post seeded from Mapillary lead (' + mlyClassLabel(f.value) + '). Attach YOUR field photos / SV capture to confirm — Mapillary is guidance only.';
+  }
+  function mlyPromptToken() {
+    var t = prompt('Paste your Mapillary access token (starts with MLY|). Stored only in this browser — never committed.', mlyToken() || '');
+    if (t != null) { mlySetToken(t.trim()); if (t.trim()) mlyFetch(); }
   }
 
   // ---- detection (clustering) ----------------------------------------------
@@ -449,8 +787,11 @@
     $('sg-confirm').textContent = S.sel.confirmed ? '✓ Confirmed' : '✓ Confirm';
     $('sg-dnote').textContent = (S.sel.postId || '') + '  ·  ' + (S.sel.route || S.sel.lot || '') + (isFinite(S.sel.sta) ? '  STA ' + fmtSta(S.sel.sta) : '') + '  ·  click map dots to assign';
     assignIds();
-    if (!S.sel.signs || !S.sel.signs.length) { strip.innerHTML = '<div class="sg-dempty">No photos on this post.</div>'; return; }
-    strip.innerHTML = S.sel.signs.map(function (sg) {
+    var svCard = S.sel._sv_photo ? '<div class="sg-sign sg-svcard" title="Street View snapshot at the captured post location"><div class="sg-thumb" style="cursor:default;border-color:#2E86DE"><img src="' + S.sel._sv_photo.dataUrl + '" alt=""><span class="cap">📍 Street View</span></div></div>' : '';
+    var mlyCard = (S.sel._mly && S.sel._mly.thumb_url) ? '<div class="sg-sign" title="Mapillary lead image (guidance only — CC BY-SA). Confirm with your own photos."><div class="sg-thumb" style="cursor:default;border-color:#8E44AD"><img src="' + S.sel._mly.thumb_url + '" alt=""><span class="cap">🛰 Mapillary (guidance)</span></div></div>' : '';
+    var lead = svCard + mlyCard;
+    if (!S.sel.signs || !S.sel.signs.length) { strip.innerHTML = lead || '<div class="sg-dempty">No photos on this post. Click sign dots on the map to attach field photos.</div>'; return; }
+    strip.innerHTML = lead + S.sel.signs.map(function (sg) {
       var thumbs = sg.photoIds.map(function (id, j) {
         var p = photoById(id) || {}, src = p.dataUrl || '', selc = S.selPhotos[id] ? ' selp' : '';
         return '<div class="sg-thumb' + (j === 0 ? ' cover' : '') + selc + '" data-id="' + id + '">' +
@@ -469,7 +810,7 @@
         delete S.selPhotos[id]; removePhotoFromPost(S.sel, id); recalcPost(S.sel); persist(); renderAll(); renderDetail(); });
     });
   }
-  function renderAll() { assignIds(); renderList(); renderMap(); }
+  function renderAll() { assignIds(); renderList(); renderMap(); renderMlyLayer(); }
 
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
 
@@ -968,6 +1309,17 @@
     $('sg-newpost').addEventListener('click', function () { var c = S.map.getCenter(), n = S.posts.reduce(function (m, p) { return Math.max(m, p.n); }, 0) + 1;
       var post = { id: 'sp' + Date.now(), n: n, photoIds: [], confirmed: false, label: '', lat: c.lat, lng: c.lng, route: '', lot: '', sta: null };
       S.posts.push(post); persist(); selectPost(post); });
+    // Street View post capture
+    var svb = $('sg-svpost'); if (svb) svb.addEventListener('click', function () { if (S.svArming) disarmSvCapture(); else armSvCapture(); });
+    var svc = $('sg-sv-cancel'); if (svc) svc.addEventListener('click', closeSvModal);
+    // Mapillary guidance
+    var mf = $('sg-mly-fetch'); if (mf) mf.addEventListener('click', mlyFetch);
+    var mt = $('sg-mly-token'); if (mt) mt.addEventListener('click', mlyPromptToken);
+    var ms = $('sg-mly-show'); if (ms) { S.mlyShow = ms.checked; ms.addEventListener('change', function () { S.mlyShow = ms.checked; renderMlyLayer(); }); }
+    var mm = $('sg-mly-missed'); if (mm) { S.mlyMissed = mm.checked; mm.addEventListener('change', function () { S.mlyMissed = mm.checked; renderMlyLayer(); }); }
+    var mb = $('sg-mly-buf'); if (mb) { S.mlyBuf = +mb.value || 25; mb.addEventListener('change', function () { S.mlyBuf = Math.max(5, +mb.value || 25); }); }
+    var svp = $('sg-sv-place'); if (svp) svp.addEventListener('click', function () { S.svArmedPlace = !S.svArmedPlace; syncSvPlaceBtn(); svStatus(S.svArmedPlace ? 'Place mode ON — click the base of the sign/post.' : 'Place mode OFF — drag to look around / click arrows to move.', true); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && $('sg-sv') && $('sg-sv').style.display === 'flex') closeSvModal(); });
     $('sg-report').addEventListener('change', function () { var v = this.value; this.value = ''; if (v === 'basic') report(); else if (v === 'advanced') reportAdvanced(); });
     $('sg-csv').addEventListener('click', exportCSV);
     $('sg-kmz').addEventListener('click', exportKMZ);

@@ -97,6 +97,15 @@
         <button id="sg-clear" class="ghost">Clear unconfirmed</button>
         <button id="sg-clearall" class="ghost">Clear all posts</button>
       </div>
+      <div class="sg-controls" id="sg-mly-controls">
+        <h4>MAPILLARY — GUIDANCE</h4>
+        <button id="sg-mly-fetch" title="Pull Mapillary traffic-sign leads within the buffer of the in-scope routes. Guidance only — confirm with your own photos.">🛰 Fetch sign leads near routes</button>
+        <label title="Show/hide the Mapillary sign-lead dots (purple; red ring = not yet on a post)"><span>Show Mapillary</span><input type="checkbox" id="sg-mly-show" checked></label>
+        <label title="Show only Mapillary signs that have no post within ~20 m (possible misses)"><span>Missed only</span><input type="checkbox" id="sg-mly-missed"></label>
+        <label title="Max distance from a route centerline to keep a Mapillary sign"><span>Buffer (m)</span><input type="number" id="sg-mly-buf" min="5" max="200" step="5" value="25" style="width:60px"></label>
+        <button id="sg-mly-token" class="ghost" title="Set / change your Mapillary access token (stored only in this browser)">🔑 Set token…</button>
+        <div style="font-size:9.5px;color:#9BA0A8;margin-top:6px;line-height:1.35">Signs © Mapillary contributors (CC BY-SA). Leads only — stored data must come from your own images.</div>
+      </div>
       <div class="sg-group" id="sg-count">No park loaded.</div>
       <div id="sg-parkchips" class="sg-parkchips"></div>
       <div id="sg-list"><div class="sg-empty">Pick a park, then <b>Review photos → signs</b> to confirm which photos are signs, or <b>Import signs</b> from a review CSV. Then create posts from the map.</div></div>
@@ -114,6 +123,7 @@
         <label title="Radius for the 'nearby signs' picker when you click a sign dot">Near <input type="number" id="sg-near" min="5" max="500" step="5" value="45" style="width:56px"> m</label>
         <button id="sg-reload" title="Reload photos + route linework from the main app (after loading/moving photos there)">↻ Reload</button>
         <button id="sg-newpost" title="Create an empty post at the map center, then drag photos onto it">➕ New post</button>
+        <button id="sg-svpost" title="Add a post via Google Street View ray-cast: click this, then click a map point or a sign dot to open Street View, then click the sign on the ground to drop the post precisely">📍 Post in Street View</button>
         <button id="sg-merge" title="Merge the selected posts (Ctrl/Cmd-click rows to multi-select) into one">⛓ Merge selected</button>
         <button id="sg-snap" title="Snap the selected post (or all) to the nearest route centerline for route + station">📍 Snap route/STA</button>
         <span style="width:1px;height:18px;background:var(--rule)"></span>
@@ -229,8 +239,30 @@
     #sg-review-modal .sr-cell .sr-ai{position:absolute;top:4px;right:4px;font:700 8px 'IBM Plex Mono';padding:1px 4px;border-radius:7px;background:#B8860B;color:#fff}
     #sg-review-modal .sr-empty{color:#8893a8;padding:30px;font-size:13px;grid-column:1/-1;text-align:center}
   </style>
+  <!-- Street View post-capture modal -->
+  <div id="sg-sv" style="position:fixed;inset:0;z-index:10002;background:#000;display:none;flex-direction:column">
+    <div class="sv-bar">
+      <b>Street View capture</b>
+      <button id="sg-sv-place" class="sv-toggle on" title="When ON, clicking the ground drops a post there by ray-cast. When OFF, drag to look around and use the arrows to move.">🎯 Place mode: ON</button>
+      <span class="sv-status" id="sg-sv-status">Click the base of the sign/post on the ground to place it.</span>
+      <span style="flex:1 1 auto"></span>
+      <button id="sg-sv-cancel" class="sv-close" title="Close Street View">✕ Close</button>
+    </div>
+    <div id="sg-sv-pano" style="flex:1 1 auto;cursor:crosshair"></div>
+  </div>
+  <style>
+    .np-head{display:flex;align-items:flex-start;gap:8px}
+    .np-head .np-sv{margin-left:auto;flex:0 0 auto;font:600 11px 'IBM Plex Sans';background:#16315E;color:#fff;border:0;border-radius:6px;padding:5px 9px;cursor:pointer;white-space:nowrap}
+    .np-head .np-sv:hover{background:#1e4482}
+    #sg-sv .sv-bar{display:flex;align-items:center;gap:10px;padding:8px 14px;background:#16315E;color:#fff;flex:0 0 auto;flex-wrap:wrap}
+    #sg-sv .sv-bar b{font:700 13px 'IBM Plex Mono',monospace}
+    #sg-sv .sv-status{font-size:12px;color:#cdd6e6}
+    #sg-sv .sv-toggle{font:600 11px 'IBM Plex Sans';border:1px solid #6b7b9c;background:transparent;color:#e6ebf4;border-radius:14px;padding:5px 12px;cursor:pointer}
+    #sg-sv .sv-toggle.on{background:#B8860B;border-color:#B8860B;color:#fff}
+    #sg-sv .sv-close{font:600 12px 'IBM Plex Sans';background:#C0392B;color:#fff;border:0;border-radius:7px;padding:6px 14px;cursor:pointer}
+  </style>
   <script src="lib/leaflet.js"></script>
   <script src="lib/jszip.min.js"></script>
-  <script src="modules/signs.js?v=21"></script>
+  <script src="modules/signs.js?v=23"></script>
 </body>
 </html>
